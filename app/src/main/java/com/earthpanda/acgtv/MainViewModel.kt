@@ -31,7 +31,7 @@ sealed interface Screen {
     data object SearchStart : Screen
     data class Placeholder(val section: MainSection) : Screen
     data class Detail(val detail: ComicDetail, val ready: Boolean = true) : Screen
-    data class Reader(val detail: ComicDetail, val chapter: Chapter, val pages: List<Page>, val index: Int = 0) : Screen
+    data class Reader(val detail: ComicDetail, val chapter: Chapter, val pages: List<Page>, val index: Int = 0, val ready: Boolean = true) : Screen
 }
 
 data class UiState(
@@ -41,7 +41,7 @@ data class UiState(
     val error: String? = null,
 )
 
-class MainViewModel : ViewModel() {
+class MainViewModel(private val loadInitialCatalog: Boolean = true) : ViewModel() {
     private val repository = ComicRepository()
     private val mutable = MutableStateFlow(UiState())
     val state: StateFlow<UiState> = mutable.asStateFlow()
@@ -54,8 +54,10 @@ class MainViewModel : ViewModel() {
     private var retryAction: (() -> Unit)? = null
     private var sequence = 0L
     private val cursorHistory = mutableMapOf<Long, MutableSet<String>>()
+    var selectedSource: Source = Source.DOGE
+        private set
 
-    init { loadCatalog(false) }
+    init { if (loadInitialCatalog) loadCatalog(false) }
 
     fun selectSection(section: MainSection) {
         if (mutable.value.section == section && mutable.value.screen !is Screen.Detail && mutable.value.screen !is Screen.Reader) return
@@ -64,18 +66,26 @@ class MainViewModel : ViewModel() {
         when (section) {
             MainSection.COMICS -> {
                 val saved = comicsCatalog
-                if (saved == null || !saved.ready) loadCatalog(saved?.recent ?: false)
+                if (saved == null || !saved.ready || saved.source != selectedSource) loadCatalog(saved?.recent ?: false)
                 else mutable.value = UiState(section, saved.copy(loadingMore = false, moreError = null))
             }
             MainSection.SEARCH -> {
                 val saved = searchCatalog
-                mutable.value = UiState(section, if (saved?.ready == true) saved.copy(loadingMore = false, moreError = null) else Screen.SearchStart)
+                mutable.value = UiState(section, if (saved?.ready == true && saved.source == selectedSource) saved.copy(loadingMore = false, moreError = null) else Screen.SearchStart)
             }
             else -> mutable.value = UiState(section, Screen.Placeholder(section))
         }
     }
 
     fun loadCatalog(recent: Boolean) { startCatalog(recent = recent, keyword = null) }
+
+    fun openSource(source: Source) {
+        val current = mutable.value.screen as? Screen.Catalog
+        if (source == selectedSource && mutable.value.section == MainSection.COMICS && current?.keyword == null) return
+        val recent = if (mutable.value.section == MainSection.COMICS) current?.recent ?: false else false
+        selectedSource = source
+        startCatalog(recent, null)
+    }
 
     fun search(keyword: String) {
         val term = keyword.trim()
@@ -86,8 +96,8 @@ class MainViewModel : ViewModel() {
         cancelTasks()
         val section = if (keyword == null) MainSection.COMICS else MainSection.SEARCH
         val query = Screen.Catalog(
-            title = if (keyword != null) "搜索结果" else if (recent) "最近更新" else "热门漫画",
-            comics = emptyList(), source = Source.DOGE, recent = recent, keyword = keyword, queryId = ++sequence,
+            title = if (keyword != null) "搜索结果" else if (recent && selectedSource == Source.KUAIKAN) "最近上架" else if (recent) "最近更新" else "热门漫画",
+            comics = emptyList(), source = selectedSource, recent = recent, keyword = keyword, queryId = ++sequence,
         )
         cursorHistory[query.queryId] = mutableSetOf()
         cursorHistory.keys.retainAll(setOfNotNull(query.queryId, comicsCatalog?.queryId, searchCatalog?.queryId))
@@ -163,6 +173,7 @@ class MainViewModel : ViewModel() {
 
     fun read(chapter: Chapter) {
         val current = detail?.detail ?: return
+        mutable.value = mutable.value.copy(screen = Screen.Reader(current, chapter, emptyList(), ready = false))
         load({ read(chapter) }) { Screen.Reader(current, chapter, repository.pages(current.comic, chapter)) }
     }
 

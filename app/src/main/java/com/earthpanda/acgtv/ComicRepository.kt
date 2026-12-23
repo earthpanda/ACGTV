@@ -20,9 +20,9 @@ import java.net.URLEncoder
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-enum class Source(val label: String) { KOMIIC("Komiic"), DOGE("漫画狗") }
+enum class Source(val label: String) { KOMIIC("Komiic"), DOGE("漫画狗"), KUAIKAN("快看漫画") }
 data class Comic(val id: String, val title: String, val cover: String, val authors: String, val source: Source = Source.KOMIIC)
-data class Chapter(val id: String, val title: String)
+data class Chapter(val id: String, val title: String, val restricted: Boolean = false)
 data class Page(val url: String, val referer: String)
 data class ComicDetail(val comic: Comic, val chapters: List<Chapter>)
 data class ComicPage(val comics: List<Comic>, val next: String?)
@@ -158,6 +158,7 @@ class ComicRepository {
 
     suspend fun list(recent: Boolean, source: Source, next: String? = null): ComicPage = withContext(Dispatchers.IO) {
         if (source == Source.DOGE) return@withContext dogeList(next ?: if (recent) "?s=1" else "")
+        if (source == Source.KUAIKAN) return@withContext kuaikanList(recent, null, next)
         val operation = if (recent) "recentUpdate" else "hotComics"
         val pagination = JSONObject().put("offset", 0).put("limit", 30)
             .put("orderBy", if (recent) "DATE_UPDATED" else "MONTH_VIEWS")
@@ -168,6 +169,7 @@ class ComicRepository {
 
     suspend fun search(keyword: String, source: Source, next: String? = null): ComicPage = withContext(Dispatchers.IO) {
         if (source == Source.DOGE) return@withContext dogeList(next ?: ("?q=" + URLEncoder.encode(keyword, "UTF-8")))
+        if (source == Source.KUAIKAN) return@withContext kuaikanList(false, keyword, next)
         val data = query("query(\$keyword: String!) { searchComicsAndAuthors(keyword: \$keyword) { comics { $fields } } }", JSONObject().put("keyword", keyword))
         ComicPage(comics(data.getJSONObject("searchComicsAndAuthors").getJSONArray("comics")), null)
     }
@@ -175,6 +177,11 @@ class ComicRepository {
     suspend fun detail(work: Comic): ComicDetail = withContext(Dispatchers.IO) {
         requireAllowed(work)
         if (work.source == Source.DOGE) return@withContext dogeDetail(work).also { requireAllowed(it.comic) }
+        if (work.source == Source.KUAIKAN) {
+            val id = work.id.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: throw IOException("作品标识无效")
+            val body = get("https://www.kuaikanmanhua.com/web/topic/$id")
+            return@withContext ComicDetail(work, CompactChapterData.chapters(body))
+        }
         val id = work.id
         val data = query("query(\$id: ID!) { comicById(comicId: \$id) { $fields } chaptersByComicId(comicId: \$id) { id serial type } }", JSONObject().put("id", id))
         val comic = comic(data.getJSONObject("comicById"))
@@ -191,11 +198,19 @@ class ComicRepository {
 
     suspend fun pages(work: Comic, chapter: Chapter): List<Page> = withContext(Dispatchers.IO) {
         requireAllowed(work)
+        if (chapter.restricted) throw IOException("此章节需要登录或付费")
+        if (work.source == Source.KUAIKAN) return@withContext kuaikanPages(chapter)
         if (work.source == Source.DOGE) {
-            val document = Jsoup.parse(get(chapter.id), chapter.id)
-            return@withContext document.select("img.site-reader__image[data-page-image-url]").map {
+            val started = SystemClock.elapsedRealtime()
+            val body = get(chapter.id)
+            val fetched = SystemClock.elapsedRealtime()
+            val document = Jsoup.parse(body, chapter.id)
+            val pages = document.select("img.site-reader__image[data-page-image-url]").map {
                 Page(it.absUrl("data-page-image-url"), chapter.id)
             }.filter { it.url.startsWith("https://") }
+            if (BuildConfig.DEBUG) Log.d("ACGTVPerf", "chapter_pages request_ms=${fetched - started} parse_ms=${SystemClock.elapsedRealtime() - fetched} pages=${pages.size}")
+            if (pages.isEmpty()) throw IOException("来源没有返回可阅读的图片")
+            return@withContext pages
         }
         val data = query("query(\$id: ID!) { imagesByChapterId(chapterId: \$id) { kid } }", JSONObject().put("id", chapter.id))
         val array = data.getJSONArray("imagesByChapterId")
@@ -204,6 +219,42 @@ class ComicRepository {
 
     private fun requireAllowed(work: Comic) {
         if (ContentBlocklist.blocks(work.title)) throw IOException("该作品不可显示")
+    }
+
+    private suspend fun kuaikanList(recent: Boolean, keyword: String?, cursor: String?): ComicPage {
+        val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1
+        val limit = 24
+        val url = if (keyword == null) "https://m.kuaikanmanhua.com/search/mini/topic/multi_filter?page=$page&size=$limit&tag_id=0&update_status=0&pay_status=0&sort=${if (recent) 3 else 2}&fav_filter=0&gender=0"
+            else "https://api.kkmh.com/v1/search/topic?q=${URLEncoder.encode(keyword, "UTF-8")}&since=${(page - 1) * limit}&size=$limit"
+        val json = JSONObject(get(url))
+        if (json.optInt("code") != 200) throw IOException("来源暂时无法提供列表")
+        val data = if (keyword == null) json.optJSONObject("hits") else json.optJSONObject("data")
+        val array = data?.optJSONArray(if (keyword == null) "topicMessageList" else "hit") ?: JSONArray()
+        val comics = (0 until array.length()).mapNotNull { i ->
+            val item = array.optJSONObject(i) ?: return@mapNotNull null
+            val id = item.optString("id"); val title = item.optString("title")
+            if (id.isBlank() || title.isBlank()) return@mapNotNull null
+            val authors = item.optString("author_name").ifBlank { item.optJSONObject("user")?.optString("nickname").orEmpty() }
+            Comic(id, title, item.optString("vertical_image_url"), authors, Source.KUAIKAN)
+        }
+        val total = if (keyword == null) json.optInt("total", -1) else data?.optInt("total", -1) ?: -1
+        val next = if (array.length() > 0 && (total > page * limit || total < 0 && array.length() == limit)) (page + 1).toString() else null
+        return ComicPage(comics, next)
+    }
+
+    private suspend fun kuaikanPages(chapter: Chapter): List<Page> {
+        val id = chapter.id.takeIf { it.isNotEmpty() && it.all(Char::isDigit) } ?: throw IOException("章节标识无效")
+        val url = "https://www.kuaikanmanhua.com/web/comic/$id"
+        val body = get(url)
+        val start = body.indexOf("comic_images:[{")
+        val end = if (start >= 0) body.indexOf("],is_pay_comic", start) else -1
+        if (start < 0 || end < 0) throw IOException("来源没有返回可阅读的图片")
+        val pattern = Regex("""\burl:(\"(?:\\.|[^\"\\])*\")""")
+        val pages = pattern.findAll(body.substring(start, end)).mapNotNull {
+            CompactChapterData.decode(it.groupValues[1])?.takeIf { image -> image.startsWith("https://") }?.let { image -> Page(image, url) }
+        }.toList()
+        if (pages.isEmpty()) throw IOException("来源没有返回可阅读的图片")
+        return pages
     }
 
     private suspend fun dogeList(query: String): ComicPage {
