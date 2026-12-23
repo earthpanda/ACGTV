@@ -2,14 +2,15 @@ package com.earthpanda.acgtv
 
 import android.content.res.Resources
 import android.graphics.Color
-import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
+import android.os.SystemClock
 import android.text.InputType
 import android.text.TextUtils
 import android.util.TypedValue
+import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.View
@@ -26,10 +27,12 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.viewModels
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.doOnPreDraw
+import androidx.constraintlayout.widget.ConstraintLayout
+import androidx.leanback.widget.VerticalGridView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
-import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DataSource
@@ -44,16 +47,22 @@ import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
     private val model: MainViewModel by viewModels()
-    private lateinit var root: FrameLayout
+    private lateinit var root: ConstraintLayout
     private lateinit var sidebar: LinearLayout
     private lateinit var sidebarDivider: View
     private lateinit var pane: FrameLayout
     private val menu = mutableMapOf<MainSection, LinearLayout>()
     private var layoutKey: String? = null
-    private var grid: RecyclerView? = null
-    private var chapterGrid: RecyclerView? = null
+    private var grid: VerticalGridView? = null
+    private var chapterGrid: VerticalGridView? = null
     private var adapter: ComicGridAdapter? = null
+    private var chapterAdapter: ChapterAdapter? = null
     private var coverRunner: Runnable? = null
+    private var prewarmRunner: Runnable? = null
+    private var prefetchRunner: Runnable? = null
+    private var nextAutoLoadMs = 0L
+    private lateinit var navigation: GridNavigation
+    private var glidePausedForNavigation = false
     private var lastItems: List<Comic>? = null
     private var catalogPosition = 0
     private var chapterPosition = 0
@@ -65,15 +74,19 @@ class MainActivity : ComponentActivity() {
     private var searchInput: EditText? = null
     private var searchHint: TextView? = null
     private var pageStatus: TextView? = null
+    private var pageLoading: LoadingIndicator? = null
     private var pageRetry: TextView? = null
     private var overlay: LinearLayout? = null
     private var overlayText: TextView? = null
+    private var overlayLoading: LoadingIndicator? = null
     private var overlayRetry: TextView? = null
     private var readerImage: ImageView? = null
     private var readerStatus: TextView? = null
+    private var readerLoading: LoadingIndicator? = null
     private var readerHeading: TextView? = null
     private var readerLastUrl: String? = null
     private var focusVersion = 0
+    private var detailStartedAt = 0L
 
     override fun getResources(): Resources = super.getResources().also {
         if (it.displayMetrics.widthPixels > 0) it.displayMetrics.xdpi = it.displayMetrics.widthPixels * 72f / 1920f
@@ -83,6 +96,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        navigation = GridNavigation(resources.displayMetrics.xdpi / 72f)
         buildShell()
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
@@ -96,6 +110,30 @@ class MainActivity : ComponentActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) focusVersion++
+        val activeGrid = grid
+        if (activeGrid?.hasFocus() == true) {
+            val currentAdapter = adapter
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                if (navigation.suppressFocusVisuals) {
+                    navigation.suppressFocusVisuals = false
+                    currentAdapter?.setFocusedVisual(activeGrid, true, false)
+                }
+                navigation.restoreVersion++
+                navigation.startColumn = if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN)
+                    currentAdapter?.focusedIndex(activeGrid)?.rem(COMIC_COLUMNS) else null
+            }
+            navigation.onKey(event)
+            if (navigation.isHeld && !navigation.suppressFocusVisuals) {
+                currentAdapter?.setFocusedVisual(activeGrid, false, false)
+                navigation.suppressFocusVisuals = true
+                navigation.restoreVersion++
+            }
+            if (navigation.isHeld && !glidePausedForNavigation) {
+                val manager = Glide.with(this)
+                if (!manager.isPaused) { manager.pauseRequests(); glidePausedForNavigation = true }
+            }
+            if (event.action == KeyEvent.ACTION_UP) { scheduleFocusRestore(); resumeImagesWhenIdle(); scheduleCovers() }
+        }
         if (event.action == KeyEvent.ACTION_DOWN && model.state.value.screen is Screen.Reader) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT -> { model.page(-1); return true }
@@ -105,9 +143,13 @@ class MainActivity : ComponentActivity() {
         return super.dispatchKeyEvent(event)
     }
 
+    override fun onStop() {
+        releaseNavigation()
+        super.onStop()
+    }
+
     private fun buildShell() {
-        root = FrameLayout(this).apply { setBackgroundColor(0xFF08090C.toInt()) }
-        val shell = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; clipChildren = false; clipToPadding = false }
+        root = ConstraintLayout(this).apply { setBackgroundColor(0xFF08090C.toInt()) }
         sidebar = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFF181A1F.toInt())
@@ -147,11 +189,19 @@ class MainActivity : ComponentActivity() {
             menu[section] = row
         }
         pane = FrameLayout(this).apply { setBackgroundColor(0xFF08090C.toInt()); clipChildren = false; clipToPadding = false }
-        shell.addView(sidebar, LinearLayout.LayoutParams(pt(250), -1))
+        sidebar.id = View.generateViewId()
+        root.addView(sidebar, ConstraintLayout.LayoutParams(pt(250), 0).apply {
+            startToStart = ConstraintLayout.LayoutParams.PARENT_ID; topToTop = ConstraintLayout.LayoutParams.PARENT_ID; bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+        })
         sidebarDivider = View(this).apply { setBackgroundColor(0xFF30343B.toInt()) }
-        shell.addView(sidebarDivider, LinearLayout.LayoutParams(pt(1).coerceAtLeast(1), -1))
-        shell.addView(pane, LinearLayout.LayoutParams(0, -1, 1f))
-        root.addView(shell, FrameLayout.LayoutParams(-1, -1))
+        sidebarDivider.id = View.generateViewId()
+        root.addView(sidebarDivider, ConstraintLayout.LayoutParams(pt(1).coerceAtLeast(1), 0).apply {
+            startToEnd = sidebar.id; topToTop = ConstraintLayout.LayoutParams.PARENT_ID; bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+        })
+        root.addView(pane, ConstraintLayout.LayoutParams(0, 0).apply {
+            startToEnd = sidebarDivider.id; endToEnd = ConstraintLayout.LayoutParams.PARENT_ID
+            topToTop = ConstraintLayout.LayoutParams.PARENT_ID; bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
+        })
         setContentView(root)
         menu[MainSection.COMICS]?.requestFocus()
     }
@@ -171,7 +221,7 @@ class MainActivity : ComponentActivity() {
         when (model.state.value.screen) {
             is Screen.Catalog -> if (model.state.value.section == MainSection.SEARCH) searchInput?.requestFocus() else selectedTab()?.requestFocus()
             Screen.SearchStart -> searchInput?.requestFocus()
-            is Screen.Detail -> chapterGrid?.let { restoreItemFocus(it, chapterPosition) { chapterGrid === it && model.state.value.screen is Screen.Detail } }
+            is Screen.Detail -> restoreChapterFocus()
             else -> pane.focusSearch(View.FOCUS_RIGHT)?.requestFocus()
         }
     }
@@ -190,7 +240,7 @@ class MainActivity : ComponentActivity() {
             is Screen.Catalog -> if (screen.keyword == null) "catalog" else "search"
             Screen.SearchStart -> "search"
             is Screen.Placeholder -> "placeholder:${screen.section}"
-            is Screen.Detail -> "detail:${screen.detail.comic.source}:${screen.detail.comic.id}"
+            is Screen.Detail -> "detail:${screen.detail.comic.source}:${screen.detail.comic.id}:${screen.ready}"
             is Screen.Reader -> "reader:${screen.chapter.id}"
             null -> "empty"
         }
@@ -201,9 +251,16 @@ class MainActivity : ComponentActivity() {
                 is Screen.Catalog -> if (screen.keyword == null) buildCatalog() else buildSearch(screen.keyword)
                 Screen.SearchStart -> buildSearch(null)
                 is Screen.Placeholder -> buildPlaceholder(screen.section)
-                is Screen.Detail -> buildDetail(screen.detail)
+                is Screen.Detail -> buildDetail(screen.detail, screen.ready)
                 is Screen.Reader -> buildReader()
                 null -> Unit
+            }
+            if (screen is Screen.Detail && detailStartedAt > 0L) {
+                val started = detailStartedAt
+                val stage = if (screen.ready) "chapters_ready" else "detail_shell"
+                pane.doOnPreDraw {
+                    if (BuildConfig.DEBUG && detailStartedAt == started) Log.d("ACGTVPerf", "$stage click_to_predraw_ms=${SystemClock.elapsedRealtime() - started}")
+                }
             }
         }
         when (screen) {
@@ -220,12 +277,13 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun clearContent() {
-        grid?.let { old -> coverRunner?.let(old::removeCallbacks); old.adapter = null }
+        releaseNavigation()
+        grid?.let { old -> coverRunner?.let(old::removeCallbacks); prewarmRunner?.let(old::removeCallbacks); prefetchRunner?.let(old::removeCallbacks); old.adapter = null }
         pane.removeAllViews()
-        grid = null; chapterGrid = null; adapter = null; coverRunner = null; lastItems = null; activeQueryId = -1
+        grid = null; chapterGrid = null; adapter = null; chapterAdapter = null; coverRunner = null; prewarmRunner = null; prefetchRunner = null; lastItems = null; activeQueryId = -1
         hotTab = null; recentTab = null; listHeading = null; searchInput = null; searchHint = null
-        pageStatus = null; pageRetry = null; overlay = null; overlayText = null; overlayRetry = null
-        readerImage = null; readerStatus = null; readerHeading = null; readerLastUrl = null
+        pageStatus = null; pageLoading = null; pageRetry = null; overlay = null; overlayText = null; overlayLoading = null; overlayRetry = null
+        readerImage = null; readerStatus = null; readerLoading = null; readerHeading = null; readerLastUrl = null
         pane.isFocusableInTouchMode = false; pane.isFocusable = false
     }
 
@@ -309,41 +367,40 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun addCatalogGrid(column: LinearLayout) {
-        val list = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@MainActivity, 6).apply { initialPrefetchItemCount = 12 }
-            clipToPadding = false; clipChildren = true
-            setPadding(pt(8), pt(18), pt(8), pt(12))
-            setHasFixedSize(true); setItemViewCacheSize(12)
-            recycledViewPool.setMaxRecycledViews(0, 24)
+        val list = VerticalGridView(this).apply {
+            setNumColumns(1)
+            setFocusScrollStrategy(VerticalGridView.FOCUS_SCROLL_ITEM)
+            setSmoothScrollByBehavior(navigation); setSmoothScrollMaxPendingMoves(3)
+            setExtraLayoutSpace(pt(220))
+            clipToPadding = false; clipChildren = false
+            setPadding(pt(12), 0, pt(8), pt(12))
+            setHasFixedSize(true); setItemViewCacheSize(2)
+            recycledViewPool.setMaxRecycledViews(0, 4)
             itemAnimator = null
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-            addItemDecoration(object : RecyclerView.ItemDecoration() {
-                override fun getItemOffsets(outRect: Rect, view: View, parent: RecyclerView, state: RecyclerView.State) {
-                    outRect.set(0, 0, pt(24), pt(24))
-                }
-            })
         }
         grid = list
         val comicAdapter = ComicGridAdapter(::pt, { position, comic ->
-            catalogPosition = position; chapterPosition = 0; model.open(comic)
+            catalogPosition = position; chapterPosition = 0; detailStartedAt = SystemClock.elapsedRealtime(); model.open(comic)
         }, { position, keyCode ->
             when {
-                keyCode == KeyEvent.KEYCODE_DPAD_LEFT && position % 6 == 0 -> { menu[model.state.value.section]?.requestFocus(); true }
-                keyCode == KeyEvent.KEYCODE_DPAD_UP && position < 6 -> {
+                keyCode == KeyEvent.KEYCODE_DPAD_LEFT && position % COMIC_COLUMNS == 0 -> { menu[model.state.value.section]?.requestFocus(); true }
+                keyCode == KeyEvent.KEYCODE_DPAD_UP && position < COMIC_COLUMNS -> {
                     if (model.state.value.section == MainSection.SEARCH) searchInput?.requestFocus() else selectedTab()?.requestFocus()
                     true
                 }
                 else -> false
             }
-        }, ::scheduleCovers)
+        }, { navigation.animateFocus }, { navigation.suppressFocusVisuals }, ::scheduleCovers)
         adapter = comicAdapter
         list.adapter = comicAdapter
         coverRunner = object : Runnable {
             override fun run() {
-                if (grid !== list || !list.isAttachedToWindow || !list.isShown || list.scrollState != RecyclerView.SCROLL_STATE_IDLE) return
+                if (grid !== list || !list.isAttachedToWindow || !list.isShown || navigation.isHeld || list.scrollState != RecyclerView.SCROLL_STATE_IDLE) return
                 if (list.isComputingLayout) { list.postOnAnimation(this); return }
                 val focused = list.findFocus()?.let(list::findContainingViewHolder) as? ComicGridAdapter.Holder
                 if (focused?.loadPendingCover() == true) { list.postOnAnimation(this); return }
+                if (navigation.isRecent) { list.postDelayed(this, 100L); return }
                 for (i in 0 until list.childCount) {
                     val child = list.getChildAt(i)
                     if (child.bottom < 0 || child.top > list.height + pt(180)) continue
@@ -353,23 +410,43 @@ class MainActivity : ComponentActivity() {
                 }
             }
         }
+        prewarmRunner = object : Runnable {
+            override fun run() {
+                if (grid !== list || !list.isAttachedToWindow || !list.isShown || navigation.isHeld) return
+                if (list.scrollState != RecyclerView.SCROLL_STATE_IDLE || list.isComputingLayout || navigation.isRecent) {
+                    list.postDelayed(this, 150L); return
+                }
+                if (list.recycledViewPool.getRecycledViewCount(0) < 3) {
+                    comicAdapter.prewarmStep(list)
+                    list.postDelayed(this, 75L)
+                }
+            }
+        }
+        prefetchRunner = Runnable {
+            if (grid === list && list.isAttachedToWindow && list.isShown) requestMoreNearEnd(list, comicAdapter)
+        }
         list.addOnChildAttachStateChangeListener(object : RecyclerView.OnChildAttachStateChangeListener {
-            override fun onChildViewAttachedToWindow(view: View) { scheduleCovers() }
+            override fun onChildViewAttachedToWindow(view: View) { scheduleCovers(); schedulePrewarm() }
             override fun onChildViewDetachedFromWindow(view: View) = Unit
         })
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-                if (newState == RecyclerView.SCROLL_STATE_IDLE) scheduleCovers() else coverRunner?.let(recyclerView::removeCallbacks)
+                if (newState == RecyclerView.SCROLL_STATE_IDLE) {
+                    scheduleFocusRestore(); resumeImagesWhenIdle(); scheduleCovers(); schedulePrewarm()
+                } else {
+                    coverRunner?.let(recyclerView::removeCallbacks); prewarmRunner?.let(recyclerView::removeCallbacks)
+                }
             }
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                val layout = recyclerView.layoutManager as? GridLayoutManager ?: return
-                if (comicAdapter.itemCount > 0 && layout.findLastVisibleItemPosition() >= comicAdapter.itemCount - 6) model.loadMore()
+                if (dy >= 0) requestMoreNearEnd(list, comicAdapter)
             }
         })
         column.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         val foot = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         pageStatus = label("", 17f, 0xFF9BA2AD.toInt())
+        pageLoading = LoadingIndicator(this, ::pt, compact = true)
         pageRetry = button("重试加载更多") { model.loadMore(retry = true) }.apply { visibility = View.GONE }
+        foot.addView(pageLoading, LinearLayout.LayoutParams(pt(32), pt(32)))
         foot.addView(pageStatus, LinearLayout.LayoutParams(-2, pt(38)))
         foot.addView(pageRetry, LinearLayout.LayoutParams(-2, pt(38)).apply { marginStart = pt(16) })
         column.addView(foot, LinearLayout.LayoutParams(-1, pt(38)))
@@ -382,25 +459,83 @@ class MainActivity : ComponentActivity() {
         list.postOnAnimation(runner)
     }
 
+    private fun schedulePrewarm() {
+        val list = grid ?: return
+        val runner = prewarmRunner ?: return
+        list.removeCallbacks(runner)
+        list.postDelayed(runner, 150L)
+    }
+
+    private fun requestMoreNearEnd(list: VerticalGridView, comicAdapter: ComicGridAdapter) {
+        val current = model.state.value.screen as? Screen.Catalog ?: return
+        if (!current.ready || current.next == null || current.loadingMore || current.moreError != null || current.comics.isEmpty()) return
+        val lastRow = (0 until list.childCount).maxOfOrNull { list.getChildAdapterPosition(list.getChildAt(it)) } ?: return
+        if (!PaginationPolicy.nearEnd(comicAdapter.itemCount, lastRow)) return
+        val delay = nextAutoLoadMs - SystemClock.uptimeMillis()
+        if (delay > 0) {
+            prefetchRunner?.let { list.removeCallbacks(it); list.postDelayed(it, delay) }
+            return
+        }
+        nextAutoLoadMs = SystemClock.uptimeMillis() + 1500L
+        model.loadMore()
+    }
+
+    private fun resumeImagesWhenIdle() {
+        val list = grid ?: return
+        if (!navigation.isHeld && list.scrollState == RecyclerView.SCROLL_STATE_IDLE && glidePausedForNavigation) {
+            Glide.with(this).resumeRequests(); glidePausedForNavigation = false
+        }
+    }
+
+    private fun scheduleFocusRestore() {
+        val list = grid ?: return
+        val currentAdapter = adapter ?: return
+        if (!navigation.suppressFocusVisuals || navigation.isHeld || list.scrollState != RecyclerView.SCROLL_STATE_IDLE) return
+        val version = ++navigation.restoreVersion
+        fun attempt(remaining: Int) {
+            if (navigation.restoreVersion != version || navigation.isHeld || grid !== list || !list.hasFocus()) return
+            if (list.scrollState != RecyclerView.SCROLL_STATE_IDLE || list.isComputingLayout || list.isLayoutRequested ||
+                !currentAdapter.restoreFocusedColumn(list, navigation.startColumn)) {
+                if (remaining > 0) list.postOnAnimationDelayed({ attempt(remaining - 1) }, 64L)
+                return
+            }
+            list.postOnAnimation {
+                if (navigation.restoreVersion == version && !navigation.isHeld && list.scrollState == RecyclerView.SCROLL_STATE_IDLE) {
+                    navigation.suppressFocusVisuals = false; navigation.startColumn = null
+                    currentAdapter.setFocusedVisual(list, true, true)
+                }
+            }
+        }
+        list.postOnAnimationDelayed({ attempt(5) }, 64L)
+    }
+
+    private fun releaseNavigation() {
+        navigation.clear()
+        if (glidePausedForNavigation) { Glide.with(this).resumeRequests(); glidePausedForNavigation = false }
+    }
+
     private fun updateCatalog(screen: Screen.Catalog) {
         updateTabs(screen.recent)
         listHeading?.text = if (screen.keyword == null) screen.title else "漫画 · ${screen.keyword}"
         searchHint?.apply { text = if (screen.keyword == null) "输入关键词搜索漫画；轻小说尚未接入" else "轻小说尚未接入"; visibility = if (screen.keyword != null) View.VISIBLE else View.GONE }
         grid?.visibility = View.VISIBLE
-        pageStatus?.text = when { screen.loadingMore -> "正在加载更多…"; screen.moreError != null -> "加载更多失败"; else -> "" }
+        pageLoading?.visibility = if (screen.loadingMore && screen.comics.isNotEmpty()) View.VISIBLE else View.GONE
+        pageStatus?.text = screen.moreError.orEmpty()
         pageRetry?.visibility = if (screen.moreError != null) View.VISIBLE else View.GONE
         val list = grid ?: return
         val currentAdapter = adapter ?: return
-        if (activeQueryId != screen.queryId) { activeQueryId = screen.queryId; lastItems = null }
+        if (activeQueryId != screen.queryId) { activeQueryId = screen.queryId; lastItems = null; nextAutoLoadMs = 0L }
         if (lastItems !== screen.comics) {
             lastItems = screen.comics
             currentAdapter.submitList(screen.comics) {
                 if (restoreCatalogFocus && (model.state.value.screen as? Screen.Catalog)?.queryId == screen.queryId && currentAdapter.itemCount > 0) {
-                    val position = catalogPosition.coerceIn(0, currentAdapter.itemCount - 1)
-                    restoreItemFocus(list, position) { grid === list && (model.state.value.screen as? Screen.Catalog)?.queryId == screen.queryId }
+                    val position = catalogPosition.coerceIn(0, screen.comics.lastIndex)
+                    restoreCardFocus(list, currentAdapter, position, screen.queryId)
                     restoreCatalogFocus = false
                 }
                 scheduleCovers()
+                schedulePrewarm()
+                prefetchRunner?.let { list.removeCallbacks(it); list.postDelayed(it, 100L) }
             }
         }
     }
@@ -417,7 +552,7 @@ class MainActivity : ComponentActivity() {
         column.addView(label(message, 23f, 0xFF9DA4AE.toInt()), LinearLayout.LayoutParams(-1, pt(80)))
     }
 
-    private fun buildDetail(detail: ComicDetail) {
+    private fun buildDetail(detail: ComicDetail, ready: Boolean) {
         val column = contentColumn()
         val info = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         val cover = ImageView(this).apply {
@@ -431,22 +566,29 @@ class MainActivity : ComponentActivity() {
         info.addView(cover, LinearLayout.LayoutParams(pt(150), pt(210)))
         val text = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pt(26), 0, 0, 0) }
         text.addView(label(detail.comic.title, 34f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, pt(55)))
-        text.addView(label(detail.comic.authors.ifBlank { "作者未知" }, 21f, 0xFFB0B5BE.toInt()), LinearLayout.LayoutParams(-1, pt(40)))
-        text.addView(label("章节 · ${detail.chapters.size} 项", 21f, 0xFFB0B5BE.toInt()), LinearLayout.LayoutParams(-1, pt(40)))
+        text.addView(label(if (ready) detail.comic.authors.ifBlank { "作者未知" } else "", 21f, 0xFFB0B5BE.toInt()), LinearLayout.LayoutParams(-1, pt(40)))
+        text.addView(label(if (ready) "章节 · ${detail.chapters.size} 项" else "", 21f, 0xFFB0B5BE.toInt()), LinearLayout.LayoutParams(-1, pt(40)))
         info.addView(text, LinearLayout.LayoutParams(0, -2, 1f))
         column.addView(info, LinearLayout.LayoutParams(-1, pt(220)))
         column.addView(label("章节目录", 26f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, pt(62)))
-        if (detail.chapters.isEmpty()) { column.addView(label("暂无章节", 22f, 0xFF9DA4AE.toInt())); return }
-        val list = RecyclerView(this).apply {
-            layoutManager = GridLayoutManager(this@MainActivity, 5)
-            setHasFixedSize(true); setItemViewCacheSize(15); itemAnimator = null
-            clipToPadding = false; clipChildren = true
-            adapter = ChapterAdapter(detail.chapters) { position, chapter -> chapterPosition = position; model.read(chapter) }
+        if (detail.chapters.isEmpty()) {
+            if (ready) column.addView(label("暂无章节", 22f, 0xFF9DA4AE.toInt()))
+            addOverlay()
+            return
+        }
+        val chapters = ChapterAdapter(detail.chapters) { position, chapter -> chapterPosition = position; model.read(chapter) }
+        chapterAdapter = chapters
+        val list = VerticalGridView(this).apply {
+            setNumColumns(1); setFocusScrollStrategy(VerticalGridView.FOCUS_SCROLL_ITEM)
+            setSmoothScrollByBehavior(navigation); setSmoothScrollMaxPendingMoves(3)
+            setHasFixedSize(true); setItemViewCacheSize(3); itemAnimator = null
+            clipToPadding = false; clipChildren = false
+            adapter = chapters
         }
         chapterGrid = list
         column.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
         chapterPosition = chapterPosition.coerceIn(0, detail.chapters.lastIndex)
-        restoreItemFocus(list, chapterPosition) { chapterGrid === list && model.state.value.screen is Screen.Detail }
+        restoreChapterFocus()
         addOverlay()
     }
 
@@ -462,9 +604,11 @@ class MainActivity : ComponentActivity() {
         column.addView(toolbar, LinearLayout.LayoutParams(-1, pt(58)))
         val host = FrameLayout(this)
         readerImage = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
-        readerStatus = label("图片加载中…", 22f, 0xFFB0B5BE.toInt()).apply { gravity = Gravity.CENTER }
+        readerStatus = label("", 22f, 0xFFB0B5BE.toInt()).apply { gravity = Gravity.CENTER; visibility = View.GONE }
+        readerLoading = LoadingIndicator(this, ::pt)
         host.addView(readerImage, FrameLayout.LayoutParams(-1, -1))
         host.addView(readerStatus, FrameLayout.LayoutParams(-1, -1))
+        host.addView(readerLoading, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         column.addView(host, LinearLayout.LayoutParams(-1, 0, 1f))
         column.addView(label("遥控器左右翻页 · 返回章节", 18f, 0xFF9DA4AE.toInt()).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, pt(38)))
         addOverlay()
@@ -475,18 +619,22 @@ class MainActivity : ComponentActivity() {
         readerHeading?.text = "${screen.detail.comic.title} · ${screen.chapter.title} · ${if (total == 0) 0 else screen.index + 1}/$total"
         val image = readerImage ?: return
         val status = readerStatus ?: return
+        val loading = readerLoading ?: return
         val page = screen.pages.getOrNull(screen.index)
-        if (page == null) { status.visibility = View.VISIBLE; status.text = "暂无可显示的页面"; return }
+        if (page == null) { loading.visibility = View.GONE; status.visibility = View.VISIBLE; status.text = "暂无可显示的页面"; return }
         if (readerLastUrl == page.url) return
         readerLastUrl = page.url
-        status.visibility = View.VISIBLE; status.text = "图片加载中…"
+        status.visibility = View.GONE; loading.visibility = View.VISIBLE
+        val started = SystemClock.elapsedRealtime()
         val url = GlideUrl(page.url, LazyHeaders.Builder().addHeader("Referer", page.referer).build())
-        Glide.with(image).load(url).diskCacheStrategy(DiskCacheStrategy.NONE).listener(object : RequestListener<Drawable> {
+        Glide.with(image).load(url).diskCacheStrategy(DiskCacheStrategy.DATA).listener(object : RequestListener<Drawable> {
             override fun onLoadFailed(e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean): Boolean {
-                status.text = "图片加载失败，请返回重试"; return false
+                if (BuildConfig.DEBUG) Log.d("ACGTVPerf", "reader_image failed load_ms=${SystemClock.elapsedRealtime() - started}")
+                loading.visibility = View.GONE; status.visibility = View.VISIBLE; status.text = "图片加载失败，请返回重试"; return false
             }
             override fun onResourceReady(resource: Drawable, model: Any, target: Target<Drawable>?, dataSource: DataSource, isFirstResource: Boolean): Boolean {
-                status.visibility = View.GONE; return false
+                if (BuildConfig.DEBUG) Log.d("ACGTVPerf", "reader_image load_ms=${SystemClock.elapsedRealtime() - started} source=$dataSource")
+                loading.visibility = View.GONE; status.visibility = View.GONE; return false
             }
         }).into(image)
     }
@@ -497,15 +645,17 @@ class MainActivity : ComponentActivity() {
             setBackgroundColor(0xE608090C.toInt()); visibility = View.GONE
         }
         overlayText = label("", 25f, Color.WHITE).apply { gravity = Gravity.CENTER }
+        overlayLoading = LoadingIndicator(this, ::pt)
         overlayRetry = button("重试") {
             val current = model.state.value.screen as? Screen.Catalog
             if (model.state.value.error == null && current?.comics?.isEmpty() == true && current.next != null) model.loadMore(retry = true)
             else model.retry()
         }.apply { visibility = View.GONE }
+        layer.addView(overlayLoading, LinearLayout.LayoutParams(-2, -2))
         layer.addView(overlayText, LinearLayout.LayoutParams(-1, pt(64)))
         layer.addView(overlayRetry, LinearLayout.LayoutParams(pt(130), pt(56)).apply { topMargin = pt(14) })
         pane.addView(layer, FrameLayout.LayoutParams(-1, -1).apply {
-            topMargin = pt(when (layoutKey) { "search" -> 260; "catalog" -> 170; else -> 0 })
+            topMargin = pt(when { layoutKey == "search" -> 260; layoutKey == "catalog" -> 170; layoutKey?.startsWith("detail:") == true -> 330; else -> 0 })
         })
         overlay = layer
     }
@@ -515,8 +665,11 @@ class MainActivity : ComponentActivity() {
         val screen = state.screen
         val empty = screen is Screen.Catalog && screen.ready && screen.comics.isEmpty() && state.error == null
         val shown = state.loading || state.error != null || empty
+        val loading = state.loading || (empty && screen.loadingMore)
         layer.visibility = if (shown) View.VISIBLE else View.GONE
-        overlayText?.text = when { state.loading || (empty && screen.loadingMore) -> "正在加载…"; state.error != null -> "加载失败：${state.error}"; empty -> "暂无内容"; else -> "" }
+        overlayLoading?.visibility = if (loading) View.VISIBLE else View.GONE
+        overlayText?.visibility = if (loading) View.GONE else View.VISIBLE
+        overlayText?.text = when { state.error != null -> "加载失败：${state.error}"; empty -> "暂无内容"; else -> "" }
         val canContinue = empty && screen.next != null && !screen.loadingMore
         overlayRetry?.text = if (canContinue) "继续加载" else "重试"
         overlayRetry?.visibility = if (state.error != null || canContinue) View.VISIBLE else View.GONE
@@ -539,30 +692,64 @@ class MainActivity : ComponentActivity() {
     }
     private fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = pt(radius).toFloat() }
 
-    private fun restoreItemFocus(list: RecyclerView, position: Int, stillCurrent: () -> Boolean) {
+    private fun restoreCardFocus(list: VerticalGridView, currentAdapter: ComicGridAdapter, position: Int, queryId: Long) {
         val version = focusVersion
-        list.scrollToPosition(position)
+        list.scrollToPosition(position / COMIC_COLUMNS)
         fun attempt(remaining: Int) {
-            if (focusVersion != version || !stillCurrent()) return
-            val view = list.findViewHolderForAdapterPosition(position)?.itemView
-            if (view != null && view.isAttachedToWindow && view.requestFocus()) return
+            if (focusVersion != version || grid !== list || (model.state.value.screen as? Screen.Catalog)?.queryId != queryId) return
+            if (currentAdapter.focusCard(list, position)) return
+            if (remaining > 0) list.postOnAnimationDelayed({ attempt(remaining - 1) }, 32L)
+        }
+        list.post { attempt(12) }
+    }
+
+    private fun restoreChapterFocus() {
+        val list = chapterGrid ?: return
+        val currentAdapter = chapterAdapter ?: return
+        val version = focusVersion
+        val position = chapterPosition
+        list.scrollToPosition(position / COMIC_COLUMNS)
+        fun attempt(remaining: Int) {
+            if (focusVersion != version || chapterGrid !== list || model.state.value.screen !is Screen.Detail) return
+            if (currentAdapter.focusChapter(list, position)) return
             if (remaining > 0) list.postOnAnimationDelayed({ attempt(remaining - 1) }, 32L)
         }
         list.post { attempt(12) }
     }
 
     private inner class ChapterAdapter(private val items: List<Chapter>, private val click: (Int, Chapter) -> Unit) : RecyclerView.Adapter<ChapterAdapter.Holder>() {
-        inner class Holder(val text: TextView) : RecyclerView.ViewHolder(text)
-        override fun getItemCount() = items.size
+        inner class Holder(row: ConstraintLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
+        override fun getItemCount() = (items.size + COMIC_COLUMNS - 1) / COMIC_COLUMNS
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-            val text = button("", {})
-            text.layoutParams = RecyclerView.LayoutParams(-1, pt(72)).apply { setMargins(pt(6), pt(6), pt(6), pt(6)) }
-            return Holder(text)
+            val row = ConstraintLayout(this@MainActivity).apply {
+                layoutParams = RecyclerView.LayoutParams(-1, pt(84))
+                clipChildren = false; clipToPadding = false
+                descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
+            }
+            val buttons = (0 until COMIC_COLUMNS).map { column ->
+                button("", {}).also { text ->
+                    row.addView(text, ConstraintLayout.LayoutParams(pt(294), pt(72)).apply {
+                        startToStart = ConstraintLayout.LayoutParams.PARENT_ID; topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                        marginStart = pt(column * 306 + 6); topMargin = pt(6)
+                    })
+                }
+            }
+            val holder = Holder(row, buttons)
+            buttons.forEachIndexed { column, text -> text.setOnClickListener {
+                val rowIndex = holder.bindingAdapterPosition
+                val index = rowIndex * COMIC_COLUMNS + column
+                if (rowIndex != RecyclerView.NO_POSITION && index in items.indices) click(index, items[index])
+            } }
+            return holder
         }
         override fun onBindViewHolder(holder: Holder, position: Int) {
-            val chapter = items[position]
-            if (!TextUtils.equals(holder.text.text, chapter.title)) holder.text.text = chapter.title
-            holder.text.setOnClickListener { val index = holder.bindingAdapterPosition; if (index != RecyclerView.NO_POSITION) click(index, items[index]) }
+            holder.buttons.forEachIndexed { column, text ->
+                val chapter = items.getOrNull(position * COMIC_COLUMNS + column)
+                text.visibility = if (chapter == null) View.INVISIBLE else View.VISIBLE
+                if (chapter != null && !TextUtils.equals(text.text, chapter.title)) text.text = chapter.title
+            }
         }
+        fun focusChapter(list: RecyclerView, position: Int): Boolean =
+            (list.findViewHolderForAdapterPosition(position / COMIC_COLUMNS) as? Holder)?.buttons?.getOrNull(position % COMIC_COLUMNS)?.requestFocus() == true
     }
 }
