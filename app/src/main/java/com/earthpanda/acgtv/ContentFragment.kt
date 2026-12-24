@@ -734,7 +734,9 @@ open class ContentFragment : Fragment(), TvPage {
             addOverlay(chapterArea)
             return
         }
-        val chapters = ChapterAdapter(detail.chapters) { position, chapter -> chapterPosition = position; model.read(chapter) }
+        val directory = ChapterDirectoryPolicy.newestFirst(detail.chapters, oldestFirst = detail.comic.source == Source.KUAIKAN)
+        chapterPosition = 0
+        val chapters = ChapterAdapter(directory) { position, chapter -> chapterPosition = position; model.read(chapter) }
         chapterAdapter = chapters
         val list = VerticalGridView(requireContext()).apply {
             setNumColumns(1); setFocusScrollStrategy(VerticalGridView.FOCUS_SCROLL_ALIGNED)

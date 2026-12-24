@@ -48,8 +48,8 @@ class NovelDetailActivity : TvActivity() {
     private var preferredColumn = 0
     private var targetIndex: Int? = null
     private var focusVersion = 0
-    private var reversed = false
-    private val chapterSelections = mutableMapOf<Int, String>()
+    private var reversed = true
+    private var freshDirectory = true
     private var progressRequest = 0
     private val coverTask = Runnable { cover.load(ui.pt(275), ui.pt(390)) }
 
@@ -58,7 +58,8 @@ class NovelDetailActivity : TvActivity() {
         book = intent.novel() ?: run { finish(); return }
         ui = NovelUi(this); store = NovelStore(this); navigation = GridNavigation(resources.displayMetrics.xdpi / 72f)
         volumeIndex = savedInstanceState?.getInt("volume") ?: 0; chapterIndex = savedInstanceState?.getInt("chapter") ?: 0
-        reversed = savedInstanceState?.getBoolean("reversed") ?: false
+        reversed = savedInstanceState?.getBoolean("reversed") ?: true
+        freshDirectory = savedInstanceState == null
         build(); fetch()
     }
     override fun onSaveInstanceState(outState: Bundle) { outState.putInt("volume", volumeIndex); outState.putInt("chapter", chapterIndex); outState.putBoolean("reversed", reversed); super.onSaveInstanceState(outState) }
@@ -101,7 +102,7 @@ class NovelDetailActivity : TvActivity() {
         directory.addView(volumeArea, LinearLayout.LayoutParams(0, pt(61), 1f))
         volumeLoader = DeferredTabLoader({ task, delay -> volume.postDelayed(task, delay); Unit }, { volume.removeCallbacks(it); Unit }, { bindVolume() })
         directory.addView(ui.button("正序 / 倒序") {
-            volumeLoader?.flush(); rememberChapter(); reversed = !reversed; bindVolume()
+            volumeLoader?.flush(); reversed = !reversed; chapterIndex = 0; bindVolume()
         }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = pt(16) })
         root.addView(directory)
         val loadRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
@@ -115,7 +116,7 @@ class NovelDetailActivity : TvActivity() {
             setPadding(pt(5), pt(8), pt(5), 0); clipToPadding = false; clipChildren = false
             setHasFixedSize(true); setItemViewCacheSize(1); itemAnimator = null
         }
-        rows = NovelChapterRows(ui, { chapter -> chapterIndex = rows.items.indexOf(chapter); open(chapter) }, { index -> chapterIndex = index; rememberChapter() }, ::chapterKey, { navigation.suppressFocusVisuals })
+        rows = NovelChapterRows(ui, { chapter -> chapterIndex = rows.items.indexOf(chapter); open(chapter) }, { index -> chapterIndex = index }, ::chapterKey, { navigation.suppressFocusVisuals })
         grid.adapter = rows
         root.addView(grid, LinearLayout.LayoutParams(-1, 0, 1f)); setContentView(root)
         cover.post(coverTask); read.requestFocus()
@@ -126,6 +127,10 @@ class NovelDetailActivity : TvActivity() {
         loading = lifecycleScope.launch {
             try {
                 detail = NovelRepository().detail(book); book = detail!!.book
+                if (freshDirectory) {
+                    volumeIndex = ChapterDirectoryPolicy.latestVolume(detail!!.volumes)
+                    chapterIndex = 0; reversed = true; freshDirectory = false
+                }
                 title.text = book.title; author.text = book.author; intro.text = book.intro
                 tags.text = book.tags.joinToString("  ·  "); cover.bind(book); cover.post(coverTask)
                 refreshProgress(rebuildTabs = true)
@@ -139,8 +144,7 @@ class NovelDetailActivity : TvActivity() {
         val current = value.volumes[volumeIndex]
         volumeAdapter?.selected = volumeIndex.toString(); volumeAdapter?.refresh(volume)
         count.text = "目录与分卷  ·  ${value.volumes.size} 卷 ${value.chapters.size} 章"
-        rows.submit(if (reversed) current.chapters.reversed() else current.chapters)
-        chapterSelections[volumeIndex]?.let { url -> rows.items.indexOfFirst { it.url == url }.takeIf { it >= 0 }?.let { chapterIndex = it } }
+        rows.submit(if (reversed) ChapterDirectoryPolicy.newestFirst(current.chapters) else current.chapters)
         chapterIndex = chapterIndex.coerceIn(0, (rows.items.size - 1).coerceAtLeast(0)); preferredColumn = chapterIndex % 4
         val selected = chapterIndex; val selectedVolume = volumeIndex; val request = ++focusVersion
         val restoreFocus = grid.hasFocus()
@@ -156,30 +160,17 @@ class NovelDetailActivity : TvActivity() {
     private suspend fun refreshProgress(rebuildTabs: Boolean = false) {
         val detail = detail ?: return; val request = ++progressRequest
         val progress = store.progress(book)
-        val directory = store.directory(book)
         val isFavorite = store.isFavorite(book)
         if (request != progressRequest) return
-        val url = directory?.first ?: progress?.first
-        val restoredVolume = detail.volumes.indexOfFirst { item -> item.chapters.any { it.url == url } }
-        if (restoredVolume >= 0 && url != null) {
-            reversed = directory?.second ?: reversed
-            volumeIndex = restoredVolume; chapterSelections[volumeIndex] = url
-        }
         val chapter = detail.chapters.firstOrNull { it.url == progress?.first }
         read.text = if (chapter == null) "开始阅读" else "继续阅读"
-        read.setOnClickListener { open(chapter ?: rows.items.getOrNull(chapterIndex) ?: detail.chapters.first()) }
+        read.setOnClickListener { open(chapter ?: detail.chapters.first()) }
         favorite.text = if (isFavorite) "已加入书架" else "加入书架"; favorite.isEnabled = true
-        rows.currentUrl = chapter?.url
-        if (rebuildTabs) bindVolumeTabs()
-        bindVolume(); volume.scrollToPosition(volumeIndex)
+        if (rebuildTabs) { bindVolumeTabs(); bindVolume(); volume.scrollToPosition(volumeIndex) }
         spinner.visibility = View.GONE; status.visibility = View.GONE
     }
-    private fun rememberChapter() { rows.items.getOrNull(chapterIndex)?.let { chapterSelections[volumeIndex] = it.url } }
-    private fun saveDirectory() { rows.items.getOrNull(chapterIndex)?.let { store.saveDirectory(book, it, reversed) } }
     private fun open(chapter: NovelChapter) {
         if (chapter.restricted) { AlertDialog.Builder(this).setTitle("章节受限").setMessage("本章节需要登录或付费，请前往原站查看权限。").setPositiveButton("返回目录", null).show(); return }
-        chapterSelections[volumeIndex] = chapter.url
-        store.saveDirectory(book, chapter, reversed)
         startActivity(Intent(this, NovelReaderActivity::class.java).putNovel(book).putExtra("chapter", chapter.url))
     }
     private fun bindVolumeTabs() {
@@ -187,7 +178,6 @@ class NovelDetailActivity : TvActivity() {
         volumeAdapter = NovelTypeAdapter(ui, value.volumes.mapIndexed { index, item -> NovelCategory(index.toString(), item.title) }, { item, immediate ->
             val index = item.id.toInt()
             if (index != volumeIndex) {
-                rememberChapter()
                 volumeIndex = index; chapterIndex = 0; targetIndex = null; focusVersion++
                 volumeAdapter?.selected = item.id; volumeAdapter?.refresh(volume); volumeLoader?.select(index)
             }
@@ -236,7 +226,7 @@ class NovelDetailActivity : TvActivity() {
         return super.dispatchKeyEvent(event)
     }
     override fun onResume() { super.onResume(); if (::store.isInitialized && detail != null) lifecycleScope.launch { refreshProgress() } }
-    override fun onPause() { volumeLoader?.flush(); if (::rows.isInitialized) { rememberChapter(); saveDirectory() }; volumeLoader?.cancel(); focusVersion++; targetIndex = null; if (::navigation.isInitialized) { navigation.clear(); rows.refresh(grid); grid.stopScroll() }; super.onPause() }
+    override fun onPause() { volumeLoader?.flush(); volumeLoader?.cancel(); focusVersion++; targetIndex = null; if (::navigation.isInitialized) { navigation.clear(); rows.refresh(grid); grid.stopScroll() }; super.onPause() }
     override fun onDestroy() { volumeLoader?.cancel(); if (::cover.isInitialized) cover.removeCallbacks(coverTask); super.onDestroy() }
 }
 
@@ -245,7 +235,6 @@ internal class NovelChapterRows(
     private val key: (Int, Int) -> Boolean, private val suppress: () -> Boolean,
 ) : RecyclerView.Adapter<NovelChapterRows.Holder>() {
     var items: List<NovelChapter> = emptyList(); private set
-    var currentUrl: String? = null
     inner class Holder(val row: LinearLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
     fun submit(value: List<NovelChapter>) { items = value; notifyDataSetChanged() }
     override fun getItemCount() = (items.size + 3) / 4
@@ -265,7 +254,7 @@ internal class NovelChapterRows(
     }
     private fun style(button: TextView, chapter: NovelChapter?) {
         val focus = button.hasFocus() && !suppress()
-        button.background = ui.shape(if (chapter?.url == currentUrl) 0xFF2A3850.toInt() else 0xFF1E2530.toInt(), 10, Color.WHITE.takeIf { focus })
+        button.background = ui.shape(0xFF1E2530.toInt(), 10, Color.WHITE.takeIf { focus })
         button.setTextColor(if (chapter?.restricted == true) 0xFFB7AA98.toInt() else if (focus) Color.WHITE else 0xFFBDC7D7.toInt())
     }
     override fun onBindViewHolder(holder: Holder, position: Int) {
