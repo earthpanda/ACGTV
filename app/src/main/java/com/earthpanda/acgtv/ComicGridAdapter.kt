@@ -20,6 +20,7 @@ import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.recyclerview.widget.AsyncListDiffer
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.ConcatAdapter
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
@@ -44,6 +45,7 @@ internal class ComicGridAdapter(
     private val animateFocus: () -> Boolean,
     private val suppressFocus: () -> Boolean,
     private val scheduleCovers: () -> Unit,
+    private val onFocused: (Int) -> Unit,
 ) : RecyclerView.Adapter<ComicGridAdapter.Holder>() {
     private data class Row(val index: Int, val comics: List<Comic>)
     private val differ = AsyncListDiffer(this, object : DiffUtil.ItemCallback<Row>() {
@@ -67,9 +69,7 @@ internal class ComicGridAdapter(
         private var coverPending = false
         private var coverBoundAt = 0L
         private var showingFocus = false
-        private val focusRing = GradientDrawable().apply {
-            setColor(Color.TRANSPARENT); cornerRadius = pt(12).toFloat(); setStroke(pt(3), Color.WHITE)
-        }
+        private val focusRing = TvFocusStyle.ring(pt)
 
         fun bind(comic: Comic?) {
             root.visibility = if (comic == null) View.INVISIBLE else View.VISIBLE
@@ -90,6 +90,7 @@ internal class ComicGridAdapter(
             val url = if (comic.source == Source.DOGE) GlideUrl(address, LazyHeaders.Builder().addHeader("Referer", "https://dogemanga.com/").build()) else GlideUrl(address)
             val started = SystemClock.elapsedRealtime()
             val queueMs = started - coverBoundAt
+            if (BuildConfig.DEBUG) Log.d("ACGTVPerf", "cover_start source=${comic.source} paused=${Glide.with(cover).isPaused} queue_ms=$queueMs")
             Glide.with(cover).load(url).override(pt(CARD_WIDTH), pt(POSTER_HEIGHT))
                 .transform(CenterCrop(), RoundedCorners(pt(12))).dontAnimate().listener(object : RequestListener<Drawable> {
                     override fun onLoadFailed(e: GlideException?, model: Any?, target: Target<Drawable>, isFirstResource: Boolean): Boolean {
@@ -109,14 +110,12 @@ internal class ComicGridAdapter(
                 showingFocus = focused
                 poster.foreground = if (focused) focusRing else null
                 title.setTextColor(if (focused) Color.WHITE else 0xFFD1D3D9.toInt())
-                title.ellipsize = if (focused) TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
                 title.isSelected = focused
             }
             val scale = if (focused) 1.05f else 1f
-            val lift = if (focused) pt(16).toFloat() else 0f
             poster.animate().cancel()
-            if (animate) poster.animate().scaleX(scale).scaleY(scale).translationZ(lift).setInterpolator(focusInterpolator).setDuration(170).start()
-            else { poster.scaleX = scale; poster.scaleY = scale; poster.translationZ = lift }
+            if (animate) poster.animate().scaleX(scale).scaleY(scale).setInterpolator(focusInterpolator).setDuration(170).start()
+            else { poster.scaleX = scale; poster.scaleY = scale }
             if (focused) scheduleCovers()
         }
 
@@ -143,6 +142,7 @@ internal class ComicGridAdapter(
         }
         val poster = FrameLayout(context).apply {
             id = View.generateViewId()
+            outlineProvider = null
             background = GradientDrawable().apply { setColor(0xFF252933.toInt()); cornerRadius = pt(12).toFloat() }
             addOnLayoutChangeListener { view, left, top, right, bottom, _, _, _, _ ->
                 view.pivotX = (right - left) / 2f; view.pivotY = (bottom - top).toFloat()
@@ -152,7 +152,9 @@ internal class ComicGridAdapter(
         poster.addView(cover, FrameLayout.LayoutParams(-1, -1))
         root.addView(poster, ConstraintLayout.LayoutParams(-1, pt(POSTER_HEIGHT)).apply { topToTop = ConstraintLayout.LayoutParams.PARENT_ID })
         val title = TextView(context).apply {
-            setSingleLine(true); ellipsize = TextUtils.TruncateAt.END; marqueeRepeatLimit = -1
+            setSingleLine(true); ellipsize = TextUtils.TruncateAt.MARQUEE; marqueeRepeatLimit = -1
+            setFadingEdgeLength(0)
+            isHorizontalFadingEdgeEnabled = false
             typeface = titleTypeface; setTextColor(0xFFD1D3D9.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 20f); gravity = Gravity.CENTER_VERTICAL
         }
@@ -178,6 +180,11 @@ internal class ComicGridAdapter(
         }
         val holder = Holder(row, cards)
         cards.forEachIndexed { column, card ->
+            val focusListener = card.root.onFocusChangeListener
+            card.root.setOnFocusChangeListener { view, focused ->
+                focusListener?.onFocusChange(view, focused)
+                if (focused) current(holder, column)?.let { onFocused(it.first) }
+            }
             card.root.setOnClickListener { current(holder, column)?.let { (index, comic) -> onClick(index, comic) } }
             card.root.setOnKeyListener { _, code, event ->
                 if (event.action != KeyEvent.ACTION_DOWN) false
@@ -215,6 +222,12 @@ internal class ComicGridAdapter(
         holder.cards.firstOrNull { it.root.hasFocus() }?.focus(focused, animate)
     }
 
+    fun clearFocusVisuals(list: RecyclerView) {
+        for (index in 0 until list.childCount) {
+            (list.getChildViewHolder(list.getChildAt(index)) as? Holder)?.cards?.forEach { it.focus(false, false) }
+        }
+    }
+
     fun restoreFocusedColumn(list: RecyclerView, column: Int?): Boolean {
         val view = list.findFocus() ?: return false
         val holder = list.findContainingViewHolder(view) as? Holder ?: return false
@@ -225,7 +238,7 @@ internal class ComicGridAdapter(
     }
 
     fun prewarmStep(list: RecyclerView) {
-        if (list.adapter !== this) return
+        if (list.adapter !== this && (list.adapter as? ConcatAdapter)?.adapters?.contains(this) != true) return
         preparedCards.addLast(makeCard(list))
         if (preparedCards.size == COMIC_COLUMNS) list.recycledViewPool.putRecycledView(createViewHolder(list, 0))
     }
@@ -238,5 +251,10 @@ internal class ComicGridAdapter(
     }
     override fun onViewRecycled(holder: Holder) { holder.cards.forEach { it.recycle() }; super.onViewRecycled(holder) }
     override fun onFailedToRecycleView(holder: Holder): Boolean { holder.cards.forEach { it.focus(false, false) }; return !holder.itemView.hasTransientState() }
+    fun releaseCovers(list: RecyclerView) {
+        for (index in 0 until list.childCount) {
+            (list.getChildViewHolder(list.getChildAt(index)) as? Holder)?.cards?.forEach { it.recycle() }
+        }
+    }
     override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) { preparedCards.clear(); super.onDetachedFromRecyclerView(recyclerView) }
 }

@@ -152,8 +152,12 @@ internal fun parseComicDetail(body: String, url: String): ParsedComicDetail {
 }
 
 class ComicRepository {
-    private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS).build()
+    companion object {
+        private val client by lazy {
+            OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(20, TimeUnit.SECONDS).build()
+        }
+    }
     private val fields = "id title imageUrl authors { name }"
 
     suspend fun list(recent: Boolean, source: Source, next: String? = null): ComicPage = withContext(Dispatchers.IO) {

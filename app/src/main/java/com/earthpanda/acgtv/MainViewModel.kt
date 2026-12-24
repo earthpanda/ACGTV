@@ -41,12 +41,21 @@ data class UiState(
     val error: String? = null,
 )
 
-class MainViewModel(private val loadInitialCatalog: Boolean = true) : ViewModel() {
+class MainViewModel(
+    loadInitialCatalog: Boolean = true,
+    initialSource: Source = Source.DOGE,
+    initialSection: MainSection = MainSection.COMICS,
+    initialRecent: Boolean = false,
+) : ViewModel() {
     private val repository = ComicRepository()
-    private val mutable = MutableStateFlow(UiState())
+    private val mutable = MutableStateFlow(UiState(initialSection, when (initialSection) {
+        MainSection.COMICS -> null
+        MainSection.SEARCH -> Screen.SearchStart
+        else -> Screen.Placeholder(initialSection)
+    }))
     val state: StateFlow<UiState> = mutable.asStateFlow()
     private var comicsCatalog: Screen.Catalog? = null
-    private var searchCatalog: Screen.Catalog? = null
+    private val searchCatalogs = mutableMapOf<Source, Screen.Catalog>()
     private var returnCatalog: Screen.Catalog? = null
     private var detail: Screen.Detail? = null
     private var task: Job? = null
@@ -54,37 +63,20 @@ class MainViewModel(private val loadInitialCatalog: Boolean = true) : ViewModel(
     private var retryAction: (() -> Unit)? = null
     private var sequence = 0L
     private val cursorHistory = mutableMapOf<Long, MutableSet<String>>()
-    var selectedSource: Source = Source.DOGE
+    var selectedSource: Source = initialSource
         private set
 
-    init { if (loadInitialCatalog) loadCatalog(false) }
+    init { if (loadInitialCatalog) loadCatalog(initialRecent) }
 
-    fun selectSection(section: MainSection) {
-        if (mutable.value.section == section && mutable.value.screen !is Screen.Detail && mutable.value.screen !is Screen.Reader) return
+    private fun loadCatalog(recent: Boolean) { startCatalog(recent = recent, keyword = null) }
+
+    fun setSearchSource(source: Source) {
+        if (source == selectedSource) return
         cancelTasks()
-        retryAction = null
-        when (section) {
-            MainSection.COMICS -> {
-                val saved = comicsCatalog
-                if (saved == null || !saved.ready || saved.source != selectedSource) loadCatalog(saved?.recent ?: false)
-                else mutable.value = UiState(section, saved.copy(loadingMore = false, moreError = null))
-            }
-            MainSection.SEARCH -> {
-                val saved = searchCatalog
-                mutable.value = UiState(section, if (saved?.ready == true && saved.source == selectedSource) saved.copy(loadingMore = false, moreError = null) else Screen.SearchStart)
-            }
-            else -> mutable.value = UiState(section, Screen.Placeholder(section))
-        }
-    }
-
-    fun loadCatalog(recent: Boolean) { startCatalog(recent = recent, keyword = null) }
-
-    fun openSource(source: Source) {
-        val current = mutable.value.screen as? Screen.Catalog
-        if (source == selectedSource && mutable.value.section == MainSection.COMICS && current?.keyword == null) return
-        val recent = if (mutable.value.section == MainSection.COMICS) current?.recent ?: false else false
         selectedSource = source
-        startCatalog(recent, null)
+        val saved = searchCatalogs[source]?.takeIf { it.ready }
+        retryAction = saved?.keyword?.let { term -> { search(term) } }
+        mutable.value = UiState(MainSection.SEARCH, saved?.copy(loadingMore = false) ?: Screen.SearchStart)
     }
 
     fun search(keyword: String) {
@@ -100,7 +92,7 @@ class MainViewModel(private val loadInitialCatalog: Boolean = true) : ViewModel(
             comics = emptyList(), source = selectedSource, recent = recent, keyword = keyword, queryId = ++sequence,
         )
         cursorHistory[query.queryId] = mutableSetOf()
-        cursorHistory.keys.retainAll(setOfNotNull(query.queryId, comicsCatalog?.queryId, searchCatalog?.queryId))
+        cursorHistory.keys.retainAll(setOfNotNull(query.queryId, comicsCatalog?.queryId) + searchCatalogs.values.map { it.queryId })
         remember(query)
         retryAction = if (keyword == null) ({ loadCatalog(recent) }) else ({ search(keyword) })
         mutable.value = UiState(section, query, loading = true)
@@ -216,7 +208,7 @@ class MainViewModel(private val loadInitialCatalog: Boolean = true) : ViewModel(
     }
 
     private fun remember(catalog: Screen.Catalog) {
-        if (catalog.keyword == null) comicsCatalog = catalog else searchCatalog = catalog
+        if (catalog.keyword == null) comicsCatalog = catalog else searchCatalogs[catalog.source] = catalog
     }
 
     private fun cancelTasks() {
