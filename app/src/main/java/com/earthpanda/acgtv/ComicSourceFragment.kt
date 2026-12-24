@@ -99,7 +99,7 @@ open class ComicSourceFragment : Fragment(), TvPage {
     private fun tab(value: String, isRecent: Boolean) = TextView(requireContext()).apply {
         text = value; setTextSize(TypedValue.COMPLEX_UNIT_PT, 22f)
         gravity = Gravity.CENTER; setSingleLine(true)
-        isFocusable = true; isClickable = true; defaultFocusHighlightEnabled = false
+        isFocusable = true; isClickable = true; disableDefaultFocusHighlight()
         setPadding(pt(20), 0, pt(20), 0)
         layoutParams = LinearLayout.LayoutParams(-2, pt(50)).apply { marginEnd = pt(14) }
         setOnFocusChangeListener { _, focused ->
@@ -195,7 +195,5 @@ class ComicCatalogFragment : ContentFragment() {
 }
 
 class SearchFragment : ContentFragment() { override val pageSection = MainSection.SEARCH }
-class NovelsFragment : ContentFragment() { override val pageSection = MainSection.NOVELS }
-class MineFragment : ContentFragment() { override val pageSection = MainSection.MINE }
 class SettingsFragment : ContentFragment() { override val pageSection = MainSection.SETTINGS }
 class ComicDetailFragment : ContentFragment() { override val detailHost = true }

@@ -18,6 +18,7 @@ internal class LoadingIndicator(
     pt: (Number) -> Int,
     compact: Boolean = false,
 ) : FrameLayout(context) {
+    private var ready = false
     private val ring = object : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = Color.rgb(50, 131, 245)
@@ -54,17 +55,21 @@ internal class LoadingIndicator(
         ring.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         addView(ring, LayoutParams(ringSize, ringSize, Gravity.CENTER))
         visibility = View.GONE
+        ready = true
     }
 
-    override fun onVisibilityAggregated(isVisible: Boolean) {
-        super.onVisibilityAggregated(isVisible)
-        if (isVisible && isAttachedToWindow) {
+    private fun updateAnimation() {
+        if (!ready) return
+        if (isShown && windowVisibility == View.VISIBLE && isAttachedToWindow) {
             if (!animation.isStarted) animation.start()
         } else {
             animation.cancel()
             ring.rotation = 0f
         }
     }
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); updateAnimation() }
+    override fun onVisibilityChanged(changedView: View, visibility: Int) { super.onVisibilityChanged(changedView, visibility); updateAnimation() }
+    override fun onWindowVisibilityChanged(visibility: Int) { super.onWindowVisibilityChanged(visibility); updateAnimation() }
 
     override fun onDetachedFromWindow() {
         animation.cancel()

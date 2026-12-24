@@ -20,18 +20,20 @@ import androidx.lifecycle.Lifecycle
 
 class MainActivity : TvActivity() {
     private enum class Page(val label: String, val icon: Int) {
-        SEARCH("搜索", android.R.drawable.ic_menu_search),
-        KUAIKAN("快看漫画", android.R.drawable.ic_menu_gallery),
-        DOGE("漫画狗", android.R.drawable.ic_menu_gallery),
-        NOVELS("轻小说", android.R.drawable.ic_menu_agenda),
-        MINE("我的", android.R.drawable.ic_menu_myplaces),
-        SETTINGS("设置", android.R.drawable.ic_menu_manage);
+        SEARCH("搜索", R.drawable.nav_search),
+        KUAIKAN("快看漫画", R.drawable.nav_grid),
+        DOGE("漫画狗", R.drawable.nav_layers),
+        LINOVEL("轻之文库", R.drawable.nav_book),
+        KANA("不可能的世界", R.drawable.nav_book),
+        MINE("我的书架", R.drawable.nav_bookmark),
+        SETTINGS("设置", R.drawable.nav_settings);
 
         fun create(): Fragment = when (this) {
             SEARCH -> SearchFragment()
             KUAIKAN -> KuaikanComicsFragment()
             DOGE -> DogeComicsFragment()
-            NOVELS -> NovelsFragment()
+            LINOVEL -> LinovelNovelsFragment()
+            KANA -> KanaNovelsFragment()
             MINE -> MineFragment()
             SETTINGS -> SettingsFragment()
         }
@@ -67,7 +69,7 @@ class MainActivity : TvActivity() {
                     return
                 }
                 if (currentPage?.handleBack() == true) return
-                if (selectedPage != Page.DOGE && selectedPage != Page.KUAIKAN) {
+                if (selectedPage !in listOf(Page.DOGE, Page.KUAIKAN, Page.LINOVEL, Page.KANA)) {
                     val target = if (searchSource == Source.KUAIKAN) Page.KUAIKAN else Page.DOGE
                     showPage(target)
                     focusSidebar()
@@ -101,6 +103,12 @@ class MainActivity : TvActivity() {
     }
 
     fun focusSidebar() { menu[selectedPage]?.requestFocus() }
+    fun discover(novels: Boolean) {
+        val page = if (novels) recentPages.lastOrNull { it == Page.LINOVEL || it == Page.KANA } ?: Page.LINOVEL
+            else if (searchSource == Source.KUAIKAN) Page.KUAIKAN else Page.DOGE
+        selectPage(page, immediate = true)
+        currentPage?.focusContent()
+    }
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -168,20 +176,29 @@ class MainActivity : TvActivity() {
             setBackgroundColor(0xFF181A1F.toInt())
             setPadding(pt(18), pt(36), pt(18), pt(24))
         }
-        sidebar.addView(text("ACGTV", 30f).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, pt(72)))
+        val brand = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        brand.addView(ImageView(this).apply {
+            setImageResource(R.drawable.nav_book); setColorFilter(0xFF27324E.toInt())
+            background = NovelUi(this@MainActivity).shape(0xFFC2D0FF.toInt(), 12)
+            setPadding(pt(8), pt(8), pt(8), pt(8)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(pt(40), pt(40)))
+        brand.addView(text("ACGTV", 30f).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = pt(12) })
+        sidebar.addView(brand, LinearLayout.LayoutParams(-1, pt(60)))
+        sidebar.addView(text("你的故事，从这里开始", 13f).apply { setTextColor(0xFF858D9F.toInt()) }, LinearLayout.LayoutParams(-1, pt(34)).apply { bottomMargin = pt(24) })
         for (page in Page.entries) {
             if (page == Page.MINE) sidebar.addView(View(this), LinearLayout.LayoutParams(1, 0, 1f))
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-                setPadding(pt(16), 0, pt(10), 0)
-                isFocusable = true; isClickable = true; defaultFocusHighlightEnabled = false
+                setPadding(pt(14), 0, pt(8), 0)
+                isFocusable = true; isClickable = true; disableDefaultFocusHighlight()
                 contentDescription = page.label
             }
             row.addView(ImageView(this).apply {
                 setImageResource(page.icon)
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             }, LinearLayout.LayoutParams(pt(28), pt(28)))
-            row.addView(text(page.label, 22f), LinearLayout.LayoutParams(-1, -1).apply { marginStart = pt(17) })
+            row.addView(text(page.label, 20f), LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = pt(12) })
+            row.addView(text("•", 18f).apply { gravity = Gravity.CENTER; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }, LinearLayout.LayoutParams(pt(16), -1))
             row.setOnFocusChangeListener { _, focused ->
                 if (focused && shellReady && selectedPage != page) selectPage(page)
                 updateMenu()
@@ -196,6 +213,7 @@ class MainActivity : TvActivity() {
             sidebar.addView(row, LinearLayout.LayoutParams(-1, pt(58)).apply { bottomMargin = pt(10) })
             menu[page] = row
         }
+        sidebar.addView(text("•  让阅读慢下来", 13f).apply { setTextColor(0xFF94B7A9.toInt()); setPadding(pt(12), 0, 0, 0) }, LinearLayout.LayoutParams(-1, pt(26)))
         root.addView(sidebar, ConstraintLayout.LayoutParams(pt(250), 0).apply {
             startToStart = ConstraintLayout.LayoutParams.PARENT_ID
             topToTop = ConstraintLayout.LayoutParams.PARENT_ID; bottomToBottom = ConstraintLayout.LayoutParams.PARENT_ID
@@ -224,6 +242,7 @@ class MainActivity : TvActivity() {
             val color = TvFocusStyle.textColor(row.hasFocus(), selected)
             (row.getChildAt(0) as ImageView).setColorFilter(color)
             (row.getChildAt(1) as TextView).setTextColor(color)
+            (row.getChildAt(2) as TextView).apply { visibility = if (selected) View.VISIBLE else View.INVISIBLE; setTextColor(0xFFC2D0FF.toInt()) }
         }
     }
 

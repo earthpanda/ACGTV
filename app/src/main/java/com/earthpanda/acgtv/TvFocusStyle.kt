@@ -2,6 +2,12 @@ package com.earthpanda.acgtv
 
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.view.View
+
+internal fun View.disableDefaultFocusHighlight() {
+    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) defaultFocusHighlightEnabled = false
+}
 
 internal object TvFocusStyle {
     fun textColor(focused: Boolean, selected: Boolean) = when {

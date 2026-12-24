@@ -42,16 +42,18 @@ internal class CatalogFooterAdapter(
         }
         val spinner = LoadingIndicator(parent.context, pt, compact = true)
         val status = TextView(parent.context).apply {
+            setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(0xFF9BA2AD.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 17f)
         }
         val retryButton = TextView(parent.context).apply {
+            setSingleLine()
             text = "重试加载更多"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 20f)
             gravity = Gravity.CENTER
             setPadding(pt(16), 0, pt(16), 0)
-            isFocusable = true; isClickable = true; defaultFocusHighlightEnabled = false
+            isFocusable = true; isClickable = true; disableDefaultFocusHighlight()
             setOnFocusChangeListener { view, focused ->
                 view.background = TvFocusStyle.background(pt, focused, normalColor = 0xFF2B2D33.toInt())
             }
@@ -59,7 +61,7 @@ internal class CatalogFooterAdapter(
             setOnClickListener { retry() }
         }
         row.addView(spinner, LinearLayout.LayoutParams(pt(32), pt(32)))
-        row.addView(status, LinearLayout.LayoutParams(-2, pt(48)))
+        row.addView(status, LinearLayout.LayoutParams(0, pt(48), 1f))
         row.addView(retryButton, LinearLayout.LayoutParams(-2, pt(48)).apply { marginStart = pt(16) })
         return Holder(row, spinner, status, retryButton)
     }

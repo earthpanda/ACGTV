@@ -47,6 +47,8 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 import java.io.File
 
+private const val CHAPTER_COLUMNS = 6
+
 open class ContentFragment : Fragment(), TvPage {
     protected open val pageSection = MainSection.COMICS
     protected open val pageSource = Source.DOGE
@@ -113,6 +115,7 @@ open class ContentFragment : Fragment(), TvPage {
     private var readerModeButton: TextView? = null
     private var readerMode = ReaderMode.SCROLL
     private var readerPageIndex = 0
+    private var recordedReaderPosition = ""
     private var readerRestorePending = false
     private var focusVersion = 0
     private var detailStartedAt = 0L
@@ -442,7 +445,7 @@ open class ContentFragment : Fragment(), TvPage {
             setSingleLine(true); inputType = InputType.TYPE_CLASS_TEXT; imeOptions = EditorInfo.IME_ACTION_SEARCH
             hint = "搜索漫画和轻小说"; setHintTextColor(0xFF858B96.toInt()); setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 22f); setPadding(pt(20), 0, pt(20), 0)
-            defaultFocusHighlightEnabled = false
+            disableDefaultFocusHighlight()
             background = TvFocusStyle.background(::pt, false, normalColor = 0xFF22242A.toInt())
             setOnFocusChangeListener { view, focused ->
                 view.background = TvFocusStyle.background(::pt, focused, normalColor = 0xFF22242A.toInt())
@@ -475,20 +478,7 @@ open class ContentFragment : Fragment(), TvPage {
     }
 
     private fun addCatalogGrid(column: LinearLayout) {
-        val list = VerticalGridView(requireContext()).apply {
-            setNumColumns(1)
-            setFocusScrollStrategy(VerticalGridView.FOCUS_SCROLL_ALIGNED)
-            setWindowAlignment(VerticalGridView.WINDOW_ALIGN_BOTH_EDGE)
-            setWindowAlignmentOffsetPercent(50f); setItemAlignmentOffsetPercent(50f)
-            setSmoothScrollByBehavior(navigation); setSmoothScrollMaxPendingMoves(3)
-            setExtraLayoutSpace(pt(220))
-            clipToPadding = false; clipChildren = false
-            setPadding(pt(12), 0, pt(8), 0)
-            setHasFixedSize(true); setItemViewCacheSize(2)
-            recycledViewPool.setMaxRecycledViews(0, 4)
-            itemAnimator = null
-            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
-        }
+        val list = createCatalogGrid(requireContext(), ::pt, navigation)
         grid = list
         list.setOnTouchListener { _, event ->
             if (event.actionMasked == MotionEvent.ACTION_MOVE) paginationInteraction = true
@@ -537,13 +527,13 @@ open class ContentFragment : Fragment(), TvPage {
                     return
                 }
                 if (list.isComputingLayout) { list.postOnAnimation(this); return }
-                val focused = list.findFocus()?.let(list::findContainingViewHolder) as? ComicGridAdapter.Holder
+                val focused = list.findFocus()?.let(list::findContainingViewHolder) as? PosterGridAdapter<Comic>.Holder
                 if (focused?.loadPendingCover() == true) { list.postOnAnimation(this); return }
                 if (list.hasFocus() && navigation.isRecent) { list.postDelayed(this, 100L); return }
                 for (i in 0 until list.childCount) {
                     val child = list.getChildAt(i)
                     if (child.bottom < 0 || child.top > list.height + pt(180)) continue
-                    if ((list.getChildViewHolder(child) as? ComicGridAdapter.Holder)?.loadPendingCover() == true) {
+                    if ((list.getChildViewHolder(child) as? PosterGridAdapter<Comic>.Holder)?.loadPendingCover() == true) {
                         list.postOnAnimation(this); return
                     }
                 }
@@ -717,6 +707,25 @@ open class ContentFragment : Fragment(), TvPage {
         column.addView(label(detail.comic.title, 42f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, pt(65)))
         column.addView(label(if (ready) detail.comic.authors.ifBlank { "作者未知" } else "", 22f, 0xFFB0B5BE.toInt()), LinearLayout.LayoutParams(-1, pt(42)))
         column.addView(label(if (ready) "${detail.comic.source.label} · ${detail.chapters.size} 项章节" else detail.comic.source.label, 20f, 0xFF929AA8.toInt()), LinearLayout.LayoutParams(-1, pt(46)))
+        val store = ComicStore(requireContext())
+        val actions = LinearLayout(requireContext()).apply { gravity = Gravity.CENTER_VERTICAL }
+        val favorite = button("加入收藏") {}.apply { isEnabled = false }
+        viewLifecycleOwner.lifecycleScope.launch { favorite.text = if (store.isFavorite(detail.comic)) "取消收藏" else "加入收藏"; favorite.isEnabled = true }
+        favorite.setOnClickListener {
+            favorite.isEnabled = false
+            viewLifecycleOwner.lifecycleScope.launch {
+                try { favorite.text = if (store.toggle(detail.comic)) "取消收藏" else "加入收藏" }
+                finally { favorite.isEnabled = true }
+            }
+        }
+        actions.addView(favorite, LinearLayout.LayoutParams(-2, pt(52)))
+        if (ready && detail.chapters.isNotEmpty()) actions.addView(button("继续阅读") {
+            viewLifecycleOwner.lifecycleScope.launch {
+                val chapter = store.chapter(detail.comic)
+                model.read(detail.chapters.firstOrNull { it.id == chapter } ?: detail.chapters.first())
+            }
+        }, LinearLayout.LayoutParams(-2, pt(52)).apply { marginStart = pt(16) })
+        column.addView(actions, LinearLayout.LayoutParams(-1, pt(64)))
         column.addView(label("章节目录", 27f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, pt(62)))
         val chapterArea = FrameLayout(requireContext())
         column.addView(chapterArea, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -805,8 +814,13 @@ open class ContentFragment : Fragment(), TvPage {
                 if (readerGrid === list && list.width > 0 && list.height > 0) {
                     list.post {
                         if (readerGrid === list && list.adapter == null) {
-                            setReaderPages(screen, list, 0)
-                            scheduleReaderUpdate()
+                            viewLifecycleOwner.lifecycleScope.launch {
+                                val page = ComicStore(requireContext()).page(screen.detail.comic, screen.chapter)
+                                if (readerGrid === list && list.adapter == null) {
+                                    setReaderPages(screen, list, page)
+                                    scheduleReaderUpdate()
+                                }
+                            }
                         }
                     }
                 }
@@ -934,6 +948,11 @@ open class ContentFragment : Fragment(), TvPage {
             Log.d("ACGTVPerf", "reader_scroll first=$first top=${firstView?.top ?: 0} last=$last attached=${list.childCount} state=${list.scrollState}")
         }
         readerHeading?.text = "${reader.detail.comic.title} · ${reader.chapter.title} · ${if (reader.pages.isEmpty()) 0 else first + 1}/${reader.pages.size}"
+        val progressKey = "${reader.detail.comic.source}:${reader.detail.comic.id}:${reader.chapter.id}:$first"
+        if (reader.ready && list.adapter != null && reader.pages.isNotEmpty() && recordedReaderPosition != progressKey) {
+            recordedReaderPosition = progressKey
+            ComicStore(requireContext()).record(reader.detail.comic, reader.chapter, first)
+        }
         val candidates = if (readerMode == ReaderMode.PAGE) listOf(first - 1, last + 1, last + 2) else listOf(last + 1, last + 2)
         val upcoming = candidates.filter { it in reader.pages.indices && (readerMode == ReaderMode.PAGE || list.findViewHolderForAdapterPosition(it) == null) }
         val requests = Glide.with(list)
@@ -991,7 +1010,7 @@ open class ContentFragment : Fragment(), TvPage {
         val normal = TvFocusStyle.background(::pt, false, normalColor = 0xFF2B2D33.toInt())
         val focusedBackground = TvFocusStyle.background(::pt, true)
         gravity = Gravity.CENTER; isFocusable = true; isFocusableInTouchMode = false; isClickable = true
-        defaultFocusHighlightEnabled = false; background = normal
+        disableDefaultFocusHighlight(); background = normal
         setPadding(pt(16), 0, pt(16), 0)
         setOnFocusChangeListener { view, focused ->
             view.background = if (focused) focusedBackground else normal
@@ -1017,7 +1036,7 @@ open class ContentFragment : Fragment(), TvPage {
         val currentAdapter = chapterAdapter ?: return
         val version = focusVersion
         val position = chapterPosition
-        list.scrollToPosition(position / COMIC_COLUMNS)
+        list.scrollToPosition(position / CHAPTER_COLUMNS)
         fun attempt(remaining: Int) {
             if (!pageActive || focusVersion != version || chapterGrid !== list || model.state.value.screen !is Screen.Detail) return
             if (currentAdapter.focusChapter(list, position)) return
@@ -1074,15 +1093,16 @@ open class ContentFragment : Fragment(), TvPage {
     private inner class ChapterAdapter(private val items: List<Chapter>, private val click: (Int, Chapter) -> Unit) : RecyclerView.Adapter<ChapterAdapter.Holder>() {
         private val preparedButtons = ArrayDeque<TextView>()
         inner class Holder(row: ConstraintLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
-        override fun getItemCount() = (items.size + COMIC_COLUMNS - 1) / COMIC_COLUMNS
+        override fun getItemCount() = (items.size + CHAPTER_COLUMNS - 1) / CHAPTER_COLUMNS
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
             val row = ConstraintLayout(requireContext()).apply {
                 layoutParams = RecyclerView.LayoutParams(-1, pt(84))
                 clipChildren = false; clipToPadding = false
                 descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             }
-            val buttons = (0 until COMIC_COLUMNS).map { column ->
+            val buttons = (0 until CHAPTER_COLUMNS).map { column ->
                 (if (preparedButtons.isEmpty()) button("", {}) else preparedButtons.removeFirst()).also { text ->
+                    text.id = View.generateViewId()
                     val originalFocusListener = text.onFocusChangeListener
                     var showingFocus = false
                     text.marqueeRepeatLimit = -1
@@ -1096,29 +1116,35 @@ open class ContentFragment : Fragment(), TvPage {
                         if (text.isSelected != showFocus) text.isSelected = showFocus
                         if (BuildConfig.DEBUG && showFocus) Log.d("ACGTVPerf", "chapter_focus row=${chapterGrid?.getChildAdapterPosition(row)} column=$column")
                     }
-                    row.addView(text, ConstraintLayout.LayoutParams(pt(260), pt(72)).apply {
-                        startToStart = ConstraintLayout.LayoutParams.PARENT_ID; topToTop = ConstraintLayout.LayoutParams.PARENT_ID
-                        marginStart = pt(column * 274 + 6); topMargin = pt(6)
-                    })
+                    row.addView(text, ConstraintLayout.LayoutParams(0, pt(72)))
+                }
+            }
+            buttons.forEachIndexed { column, text ->
+                text.layoutParams = ConstraintLayout.LayoutParams(0, pt(72)).apply {
+                    horizontalWeight = 1f
+                    if (column == 0) startToStart = ConstraintLayout.LayoutParams.PARENT_ID else startToEnd = buttons[column - 1].id
+                    if (column == CHAPTER_COLUMNS - 1) endToEnd = ConstraintLayout.LayoutParams.PARENT_ID else endToStart = buttons[column + 1].id
+                    topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+                    marginStart = pt(6); marginEnd = pt(6); topMargin = pt(6)
                 }
             }
             val holder = Holder(row, buttons)
             buttons.forEachIndexed { column, text -> text.setOnClickListener {
                 val rowIndex = holder.bindingAdapterPosition
-                val index = rowIndex * COMIC_COLUMNS + column
+                val index = rowIndex * CHAPTER_COLUMNS + column
                 if (rowIndex != RecyclerView.NO_POSITION && index in items.indices) click(index, items[index])
             } }
             return holder
         }
         override fun onBindViewHolder(holder: Holder, position: Int) {
             holder.buttons.forEachIndexed { column, text ->
-                val chapter = items.getOrNull(position * COMIC_COLUMNS + column)
+                val chapter = items.getOrNull(position * CHAPTER_COLUMNS + column)
                 text.visibility = if (chapter == null) View.INVISIBLE else View.VISIBLE
                 if (chapter != null && !TextUtils.equals(text.text, chapter.title)) text.text = chapter.title
             }
         }
         fun focusChapter(list: RecyclerView, position: Int): Boolean =
-            (list.findViewHolderForAdapterPosition(position / COMIC_COLUMNS) as? Holder)?.buttons?.getOrNull(position % COMIC_COLUMNS)?.requestFocus() == true
+            (list.findViewHolderForAdapterPosition(position / CHAPTER_COLUMNS) as? Holder)?.buttons?.getOrNull(position % CHAPTER_COLUMNS)?.requestFocus() == true
         fun focusedColumn(list: RecyclerView): Int? {
             val focused = list.findFocus() ?: return null
             val holder = list.findContainingViewHolder(focused) as? Holder ?: return null
@@ -1145,7 +1171,7 @@ open class ContentFragment : Fragment(), TvPage {
         fun prewarmStep(list: RecyclerView) {
             if (list.adapter !== this) return
             preparedButtons.addLast(button("", {}))
-            if (preparedButtons.size == COMIC_COLUMNS) list.recycledViewPool.putRecycledView(createViewHolder(list, 0))
+            if (preparedButtons.size == CHAPTER_COLUMNS) list.recycledViewPool.putRecycledView(createViewHolder(list, 0))
         }
         override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) { preparedButtons.clear(); super.onDetachedFromRecyclerView(recyclerView) }
     }

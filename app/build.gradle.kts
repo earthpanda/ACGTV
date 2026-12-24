@@ -9,12 +9,13 @@ android {
     buildFeatures { buildConfig = true }
     defaultConfig {
         applicationId = "com.earthpanda.acgtv"
-        minSdk = 26
+        minSdk = 23
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
     }
     compileOptions {
+        isCoreLibraryDesugaringEnabled = true
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
@@ -22,6 +23,8 @@ android {
 kotlin { jvmToolchain(17) }
 
 dependencies {
+    // jsoup uses Java APIs that need backporting on older Android versions.
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.fragment:fragment:1.8.9")
