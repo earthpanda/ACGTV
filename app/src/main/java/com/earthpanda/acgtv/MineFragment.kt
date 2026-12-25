@@ -16,7 +16,6 @@ import androidx.fragment.app.Fragment
 import androidx.leanback.widget.VerticalGridView
 import androidx.leanback.widget.ViewHolderTask
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
 import kotlinx.coroutines.Dispatchers
@@ -31,28 +30,41 @@ class MineFragment : Fragment(), TvPage {
     private var novels = false
     private var favorites = false
     private var active = true
-    private var grid: VerticalGridView? = null
-    private var posters: PosterGridAdapter<Entry>? = null
-    private var empty: LinearLayout? = null
-    private var emptyTitle: TextView? = null
-    private var emptyHint: TextView? = null
-    private var discover: TextView? = null
+    private class ShelfPage(
+        val root: FrameLayout, val grid: VerticalGridView, val novels: Boolean, val favorites: Boolean,
+    ) {
+        lateinit var posters: PosterGridAdapter<Entry>
+        lateinit var empty: LinearLayout
+        lateinit var discover: TextView
+        lateinit var spinner: LoadingIndicator
+        var entries = emptyList<Entry>()
+        var selectedIndex = 0
+        var preferredColumn = 0
+        var ready = false
+        var load: Job? = null
+    }
+    private var area: FrameLayout? = null
+    private val pages = mutableMapOf<String, ShelfPage>()
+    private val mediaViews = mutableMapOf<Boolean, FrameLayout>()
+    private val page get() = pages[key]
+    private val grid get() = page?.grid
+    private val posters get() = page?.posters
+    private val entries get() = page?.entries.orEmpty()
+    private var selectedIndex: Int
+        get() = page?.selectedIndex ?: 0
+        set(value) { page?.selectedIndex = value }
+    private var preferredColumn: Int
+        get() = page?.preferredColumn ?: 0
+        set(value) { page?.preferredColumn = value }
     private var heading: TextView? = null
-    private var spinner: LoadingIndicator? = null
     private val tabs = mutableListOf<Pair<RecyclerView, NovelTypeAdapter>>()
     private val positions = mutableMapOf<String, Pair<Parcelable?, Int>>()
-    private var selectedIndex = 0
-    private var preferredColumn = 0
     private var intended: Int? = null
-    private var entries = emptyList<Entry>()
-    private var load: Job? = null
-    private var version = 0
     private var focusVersion = 0
     private var pendingFocus = false
     private var imagesPaused = false
     private val key get() = "$novels:$favorites"
     private val covers = Runnable { loadCovers() }
-    private var loader: DeferredTabLoader<String>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -77,9 +89,8 @@ class MineFragment : Fragment(), TvPage {
                 setPadding(ui.pt(5), ui.pt(5), ui.pt(5), ui.pt(5))
                 if (!mediaRow) background = ui.shape(0xFF1D222D.toInt(), 14)
             }
-            val adapter = NovelTypeAdapter(ui, items, { item, immediate ->
+            val adapter = NovelTypeAdapter(ui, items, { item, _ ->
                 if (item.id != (list.adapter as NovelTypeAdapter).selected) choose(item.id)
-                if (immediate) loader?.flush()
             }, { if (mediaRow) focusTab() else focusContent() }, ::sidebar,
                 underlined = mediaRow, up = if (mediaRow) null else ({ focusMediaTab() }), allowLeftExit = mediaRow).apply { selected = initial }
             list.adapter = adapter; tabs.add(list to adapter)
@@ -94,70 +105,114 @@ class MineFragment : Fragment(), TvPage {
         filterRow.addView(filterTabs, LinearLayout.LayoutParams(-2, ui.pt(61)))
         header.addView(filterRow, LinearLayout.LayoutParams(-1, ui.pt(76)).apply { topMargin = ui.pt(12) })
         root.addView(header)
-        val area = FrameLayout(requireContext()); root.addView(area, LinearLayout.LayoutParams(-1, 0, 1f))
+        area = FrameLayout(requireContext()).also { root.addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
+        showPage()
+        return root
+    }
+    private fun createPage(): ShelfPage {
+        val media = mediaViews.getOrPut(novels) {
+            FrameLayout(requireContext()).also { area!!.addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        }
+        val root = FrameLayout(requireContext())
         val list = createCatalogGrid(requireContext(), ui::pt, navigation).apply { setPadding(ui.pt(60), 0, ui.pt(40), ui.pt(24)) }
-        grid = list
-        val adapter = PosterGridAdapter<Entry>(ui::pt, { index, entry ->
-            selectedIndex = index; savePosition()
+        val shelf = ShelfPage(root, list, novels, favorites)
+        positions[key]?.let { shelf.selectedIndex = it.second; shelf.preferredColumn = it.second % COMIC_COLUMNS }
+        shelf.posters = PosterGridAdapter(ui::pt, { index, entry ->
+            shelf.selectedIndex = index; savePosition()
             entry.novel?.let { startActivity(Intent(requireContext(), NovelDetailActivity::class.java).putNovel(it)) }
             entry.comic?.let { startActivity(it.detailIntent(requireContext())) }
-        }, ::moveFrom, { navigation.animateFocus }, { navigation.suppressFocusVisuals }, ::scheduleCovers, { selectedIndex = it })
-        posters = adapter; list.adapter = adapter
+        }, { index, key -> if (page === shelf) moveFrom(index, key) else true },
+            { navigation.animateFocus }, { navigation.suppressFocusVisuals },
+            { if (page === shelf) scheduleCovers() }, { shelf.selectedIndex = it })
+        list.adapter = shelf.posters
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
-                if (newState == RecyclerView.SCROLL_STATE_IDLE) scheduleCovers()
+                if (page === shelf && newState == RecyclerView.SCROLL_STATE_IDLE) scheduleCovers()
                 else list.removeCallbacks(covers)
             }
         })
-        area.addView(list, FrameLayout.LayoutParams(-1, -1))
+        root.addView(list, FrameLayout.LayoutParams(-1, -1))
         val panel = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; setPadding(ui.pt(56), 0, ui.pt(56), ui.pt(130)) }
         panel.addView(ImageView(requireContext()).apply { setImageResource(R.drawable.nav_bookmark); setColorFilter(ui.muted) }, LinearLayout.LayoutParams(ui.pt(42), ui.pt(42)).apply { bottomMargin = ui.pt(28) })
-        emptyTitle = ui.label("", 27f).apply { gravity = Gravity.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD }.also { panel.addView(it) }
-        emptyHint = ui.label("", 20f, ui.muted).apply { gravity = Gravity.CENTER }.also { panel.addView(it, LinearLayout.LayoutParams(-1, ui.pt(65))) }
-        discover = ui.button("去发现好故事", true) { (activity as? MainActivity)?.discover(novels) }.also {
+        panel.addView(ui.label(if (favorites) "给喜欢的故事留个位置" else "从一个好故事开始", 27f).apply { gravity = Gravity.CENTER; typeface = android.graphics.Typeface.DEFAULT_BOLD })
+        panel.addView(ui.label(if (favorites) "在作品详情中加入收藏，就能在这里找到它。" else "读过的${if (novels) "小说" else "漫画"}会保存在这里，方便下次接着读。", 20f, ui.muted).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, ui.pt(65)))
+        shelf.discover = ui.button("去发现好故事", true) { (activity as? MainActivity)?.discover(shelf.novels) }.also {
+            it.setOnKeyListener { _, key, event ->
+                if (event.action != KeyEvent.ACTION_DOWN) false
+                else when (key) {
+                    KeyEvent.KEYCODE_DPAD_UP -> { focusTab(); true }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> { sidebar(); true }
+                    else -> false
+                }
+            }
             panel.addView(it, LinearLayout.LayoutParams(-2, ui.pt(58)).apply { topMargin = ui.pt(14) })
         }
-        empty = panel; area.addView(panel, FrameLayout.LayoutParams(-1, -1))
-        spinner = LoadingIndicator(requireContext(), ui::pt).also { area.addView(it, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)) }
-        loader = DeferredTabLoader({ task, delay -> root.postDelayed(task, delay); Unit }, { root.removeCallbacks(it); Unit }, { refresh() })
-        return root
+        shelf.empty = panel; root.addView(panel, FrameLayout.LayoutParams(-1, -1))
+        shelf.spinner = LoadingIndicator(requireContext(), ui::pt).also { root.addView(it, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER)) }
+        list.visibility = View.GONE; panel.visibility = View.GONE
+        media.addView(root, FrameLayout.LayoutParams(-1, -1))
+        if (BuildConfig.DEBUG) android.util.Log.d("ACGTVShelf", "create media=$novels favorite=$favorites view=${System.identityHashCode(list)}")
+        return shelf
+    }
+    private fun showPage() {
+        val shelf = pages.getOrPut(key) { createPage() }
+        mediaViews.forEach { (media, view) -> view.visibility = if (media == novels) View.VISIBLE else View.GONE }
+        pages.values.forEach { it.root.visibility = if (it === shelf) View.VISIBLE else View.GONE }
+        heading?.text = if (favorites) "收藏的故事" else "最近读过的故事"
+        if (BuildConfig.DEBUG) android.util.Log.d("ACGTVShelf", "show media=$novels favorite=$favorites ready=${shelf.ready} view=${System.identityHashCode(shelf.grid)}")
+        scheduleCovers()
     }
     private fun savePosition() { grid?.let { positions[key] = it.layoutManager?.onSaveInstanceState() to selectedIndex } }
     private fun select(novel: Boolean, favorite: Boolean) {
-        savePosition(); novels = novel; favorites = favorite; pendingFocus = false; focusVersion++
-        navigation.clear(); intended = null
+        if (novel == novels && favorite == favorites) return
+        savePosition(); leaveResults(); grid?.removeCallbacks(covers)
+        novels = novel; favorites = favorite
         tabs.forEachIndexed { index, (list, adapter) ->
             adapter.selected = if (index == 0) { if (novels) "novel" else "comic" } else if (favorites) "favorite" else "history"
             adapter.refresh(list)
         }
-        grid?.visibility = View.INVISIBLE; empty?.visibility = View.GONE; spinner?.visibility = View.VISIBLE
-        loader?.select(key)
+        showPage()
+        refresh()
     }
     private fun refresh() {
-        val query = key; val request = ++version; load?.cancel()
-        val context = requireContext().applicationContext; val showNovels = novels; val showFavorites = favorites
-        load = viewLifecycleOwner.lifecycleScope.launch {
+        val shelf = page ?: return
+        if (shelf.load?.isActive == true) return
+        val query = key
+        val context = requireContext().applicationContext
+        shelf.load = viewLifecycleOwner.lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
-                if (showNovels) NovelStore(context).let { if (showFavorites) it.favorites() else it.history() }.map { Entry(novel = it) }
-                else ComicStore(context).let { if (showFavorites) it.favorites() else it.history() }.map { Entry(comic = it) }
+                if (shelf.novels) NovelStore(context).let { if (shelf.favorites) it.favorites() else it.history() }.map { Entry(novel = it) }
+                else ComicStore(context).let { if (shelf.favorites) it.favorites() else it.history() }.map { Entry(comic = it) }
             }
-            if (request != version || query != key) return@launch
-            entries = result; selectedIndex = (positions[query]?.second ?: 0).coerceIn(0, result.lastIndex.coerceAtLeast(0))
-            preferredColumn = selectedIndex % COMIC_COLUMNS
-            heading?.text = if (favorites) "收藏的故事" else "最近读过的故事"
-            emptyTitle?.text = if (favorites) "给喜欢的故事留个位置" else "从一个好故事开始"
-            emptyHint?.text = if (favorites) "在作品详情中加入收藏，就能在这里找到它。" else "读过的${if (novels) "小说" else "漫画"}会保存在这里，方便下次接着读。"
-            empty?.visibility = if (result.isEmpty()) View.VISIBLE else View.GONE
-            grid?.visibility = if (result.isEmpty()) View.GONE else View.VISIBLE
-            spinner?.visibility = View.GONE
-            posters?.submitItems(result.map { entry ->
+            if (shelf.ready && shelf.entries == result) {
+                if (page === shelf) scheduleCovers()
+                return@launch
+            }
+            val first = !shelf.ready
+            val savedLayout = if (first) positions[query]?.first else shelf.grid.layoutManager?.onSaveInstanceState()
+            val focused = shelf.grid.hasFocus()
+            val selected = shelf.entries.getOrNull(shelf.selectedIndex)
+            val retainedIndex = result.indexOfFirst { entry ->
+                if (selected?.novel != null) entry.novel?.let { it.id == selected.novel.id && it.source == selected.novel.source } == true
+                else selected?.comic != null && entry.comic?.let { it.id == selected.comic.id && it.source == selected.comic.source } == true
+            }
+            shelf.entries = result
+            shelf.selectedIndex = (if (retainedIndex >= 0) retainedIndex else shelf.selectedIndex).coerceIn(0, result.lastIndex.coerceAtLeast(0))
+            val focusRequest = focusVersion
+            shelf.posters.submitItems(result.map { entry ->
                 entry.novel?.let { PosterItem(entry, it.id, it.title, it.cover, it.author, it.source.name, it.source.bookUrl(it.id), true) }
                     ?: entry.comic!!.let { PosterItem(entry, it.id, it.title, it.cover, it.authors, it.source.name, if (it.source == Source.DOGE) "https://dogemanga.com/" else "") }
             }) {
-                if (query != key || request != version) return@submitItems
-                positions[query]?.first?.let { grid?.layoutManager?.onRestoreInstanceState(it) }
-                if (pendingFocus) { pendingFocus = false; focusContent() }
-                scheduleCovers()
+                if (BuildConfig.DEBUG) android.util.Log.d("ACGTVShelf", "bind media=${shelf.novels} favorite=${shelf.favorites} count=${result.size} first=$first")
+                shelf.ready = true
+                savedLayout?.let { shelf.grid.layoutManager?.onRestoreInstanceState(it) }
+                shelf.empty.visibility = if (result.isEmpty()) View.VISIBLE else View.GONE
+                shelf.grid.visibility = if (result.isEmpty()) View.GONE else View.VISIBLE
+                shelf.spinner.visibility = View.GONE
+                if (page === shelf && active) {
+                    if (pendingFocus || (focused && focusRequest == focusVersion)) { pendingFocus = false; focusContent() }
+                    scheduleCovers()
+                }
             }
         }
     }
@@ -172,7 +227,7 @@ class MineFragment : Fragment(), TvPage {
         }; return true
     }
     private fun leaveResults() {
-        focusVersion++; intended = null; navigation.clear(); grid?.stopScroll()
+        pendingFocus = false; focusVersion++; intended = null; navigation.clear(); grid?.stopScroll()
         grid?.let { posters?.clearFocusVisuals(it) }; scheduleCovers()
     }
     private fun sidebar() { leaveResults(); (activity as? MainActivity)?.focusSidebar() }
@@ -215,9 +270,8 @@ class MineFragment : Fragment(), TvPage {
         }
     }
     override fun focusContent() {
-        loader?.flush()
-        if (load?.isActive == true) { pendingFocus = true; return }
-        if (entries.isEmpty()) discover?.requestFocus() else moveTo(selectedIndex.coerceIn(entries.indices), false)
+        if (page?.ready != true) { pendingFocus = true; refresh(); return }
+        if (entries.isEmpty()) page?.discover?.requestFocus() else moveTo(selectedIndex.coerceIn(entries.indices), false)
     }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
         if (grid?.hasFocus() == true && navigation.isReversing(event)) {
@@ -233,14 +287,16 @@ class MineFragment : Fragment(), TvPage {
     }
     override fun setPageActive(active: Boolean) {
         this.active = active
-        if (active && view != null) refresh() else if (!active) { savePosition(); loader?.cancel(); navigation.clear(); intended = null; focusVersion++; grid?.removeCallbacks(covers); grid?.stopScroll() }
+        if (active && view != null) refresh() else if (!active) { savePosition(); leaveResults(); grid?.removeCallbacks(covers) }
     }
     override fun onResume() { super.onResume(); if (active) refresh() }
-    override fun onPause() { savePosition(); loader?.cancel(); focusVersion++; navigation.clear(); super.onPause() }
+    override fun onPause() { savePosition(); leaveResults(); grid?.removeCallbacks(covers); super.onPause() }
     override fun handleBack() = false
     override fun onDestroyView() {
-        savePosition(); load?.cancel(); loader?.cancel(); loader = null; grid?.removeCallbacks(covers); grid?.adapter = null
-        grid = null; posters = null; empty = null; emptyTitle = null; emptyHint = null; discover = null; heading = null; spinner = null; tabs.clear()
+        savePosition()
+        pages.values.forEach { it.load?.cancel(); it.grid.removeCallbacks(covers); it.grid.adapter = null }
+        if (imagesPaused) { Glide.with(this).resumeRequests(); imagesPaused = false }
+        pages.clear(); mediaViews.clear(); area = null; heading = null; tabs.clear()
         super.onDestroyView()
     }
 }

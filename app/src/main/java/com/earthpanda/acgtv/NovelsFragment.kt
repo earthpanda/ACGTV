@@ -125,7 +125,10 @@ open class NovelsFragment : Fragment(), TvPage {
             setPadding(ui.pt(5), ui.pt(5), ui.pt(5), ui.pt(5))
             background = ui.shape(0xFF1D222D.toInt(), 14)
         }
-        typeAdapter = NovelTypeAdapter(ui, novelSource.categories, { category, immediate -> select(desired.copy(category = category.id, keyword = ""), immediate) }, ::focusContent, { (activity as? MainActivity)?.focusSidebar() })
+        typeAdapter = NovelTypeAdapter(ui, novelSource.categories, { category, immediate -> select(desired.copy(category = category.id, keyword = ""), immediate) }, ::focusContent, {
+            releaseNavigation(); focusVersion++; pendingFocus = false; pendingFeatureFocus = false
+            (activity as? MainActivity)?.focusSidebar()
+        }, allowLeftExit = true)
         categoryList.adapter = typeAdapter
         types = categoryList
         typeLayout?.let { categoryList.layoutManager?.onRestoreInstanceState(it) }
