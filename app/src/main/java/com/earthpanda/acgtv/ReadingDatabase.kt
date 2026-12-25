@@ -20,9 +20,10 @@ internal data class ReadingBook(val media: String, val source: String, val id: S
 }
 internal fun NovelBook.readingBook() = ReadingBook("novel", source.name, id, title, author, cover, JSONArray(tags).toString(), intro)
 internal fun Comic.readingBook() = ReadingBook("comic", source.name, id, title, authors, cover)
+internal data class CachedNovelCatalog(val page: NovelPage, val savedAt: Long)
 
 /** One background queue keeps reads ordered after previously queued position writes. */
-internal class ReadingDatabase private constructor(private val app: Context) : SQLiteOpenHelper(app, "reading.db", null, 1) {
+internal class ReadingDatabase private constructor(private val app: Context) : SQLiteOpenHelper(app, "reading.db", null, 2) {
     companion object {
         @Volatile private var instance: ReadingDatabase? = null
         fun get(context: Context): ReadingDatabase = instance ?: synchronized(this) {
@@ -42,10 +43,39 @@ internal class ReadingDatabase private constructor(private val app: Context) : S
             reversed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(media,source,book_id))""")
         db.execSQL("CREATE INDEX books_favorites ON books(media,favorite_at DESC)")
         db.execSQL("CREATE INDEX books_history ON books(media,read_at DESC)")
+        createCatalogCache(db)
         migratePreferences(db)
     }
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        error("A database migration is required from $oldVersion to $newVersion")
+        check(newVersion == 2) { "A database migration is required from $oldVersion to $newVersion" }
+        if (oldVersion < 2) createCatalogCache(db)
+    }
+    private fun createCatalogCache(db: SQLiteDatabase) {
+        db.execSQL("""CREATE TABLE novel_catalog_cache(source TEXT NOT NULL, category TEXT NOT NULL,
+            sort_recent INTEGER NOT NULL, payload TEXT NOT NULL, next_page INTEGER, saved_at INTEGER NOT NULL,
+            PRIMARY KEY(source,category,sort_recent))""")
+    }
+    suspend fun novelCatalog(source: NovelSource, category: String, recent: Boolean): CachedNovelCatalog? = withContext(dispatcher) {
+        readableDatabase.query("novel_catalog_cache", arrayOf("payload", "next_page", "saved_at"),
+            "source=? AND category=? AND sort_recent=?", arrayOf(source.name, category, if (recent) "1" else "0"), null, null, null).use { cursor ->
+            if (!cursor.moveToFirst()) return@withContext null
+            val books = runCatching {
+                val array = JSONArray(cursor.getString(0))
+                (0 until array.length()).map { novelBook(array.getJSONObject(it)) }
+                    .filter { it.source == source && it.id.isNotBlank() && it.title.isNotBlank() && !ContentBlocklist.blocks(it.title) }
+            }.getOrNull()?.takeIf { it.isNotEmpty() } ?: return@withContext null
+            CachedNovelCatalog(NovelPage(books, if (cursor.isNull(1)) null else cursor.getInt(1)), cursor.getLong(2))
+        }
+    }
+    fun saveNovelCatalog(source: NovelSource, category: String, recent: Boolean, page: NovelPage) = enqueue { db ->
+        if (page.books.isNotEmpty()) db.insertWithOnConflict("novel_catalog_cache", null, ContentValues().apply {
+            put("source", source.name); put("category", category); put("sort_recent", if (recent) 1 else 0)
+            put("payload", JSONArray().apply { page.books.forEach { put(it.json()) } }.toString())
+            if (page.next == null) putNull("next_page") else put("next_page", page.next)
+            put("saved_at", System.currentTimeMillis())
+        }, SQLiteDatabase.CONFLICT_REPLACE)
+        else db.delete("novel_catalog_cache", "source=? AND category=? AND sort_recent=?",
+            arrayOf(source.name, category, if (recent) "1" else "0"))
     }
     private fun putBook(db: SQLiteDatabase, book: ReadingBook) {
         val values = ContentValues().apply {

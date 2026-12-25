@@ -65,7 +65,10 @@ class NovelDetailActivity : TvActivity() {
     override fun onSaveInstanceState(outState: Bundle) { outState.putInt("volume", volumeIndex); outState.putInt("chapter", chapterIndex); outState.putBoolean("reversed", reversed); super.onSaveInstanceState(outState) }
     private fun build() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(ui.background); setPadding(pt(70), pt(30), pt(70), 0) }
-        root.addView(ui.button("‹  轻小说  /  ${book.source.label}") { finish() }, LinearLayout.LayoutParams(-2, pt(44)))
+        root.addView(ui.label("轻小说  /  ${book.source.label}").apply {
+            setPadding(pt(23), 0, pt(23), 0)
+            background = ui.shape(0xFF202735.toInt(), 10)
+        }, LinearLayout.LayoutParams(-2, pt(44)))
         val meta = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, pt(24), 0, 0) }
         cover = NovelCover(this, ui).apply { bind(book) }; meta.addView(cover, LinearLayout.LayoutParams(pt(275), pt(390)))
         val copy = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pt(48), 0, 0, 0) }
@@ -77,7 +80,7 @@ class NovelDetailActivity : TvActivity() {
         intro = ui.label(book.intro, 20f, 0xFFA9B1C0.toInt()).apply { setSingleLine(false); maxLines = 2; ellipsize = TextUtils.TruncateAt.END; setLineSpacing(pt(6).toFloat(), 1.1f) }
         copy.addView(intro, LinearLayout.LayoutParams(-1, pt(88)).apply { topMargin = pt(12) })
         val actions = LinearLayout(this)
-        read = ui.button("开始阅读", true) { val current = rows.items.getOrNull(chapterIndex) ?: detail?.chapters?.firstOrNull(); if (current != null) open(current) }
+        read = ui.button("开始阅读", primary = true, subtle = true) { val current = rows.items.getOrNull(chapterIndex) ?: detail?.chapters?.firstOrNull(); if (current != null) open(current) }
         favorite = ui.button("加入书架") {
             favorite.isEnabled = false
             lifecycleScope.launch {
@@ -234,9 +237,10 @@ internal class NovelChapterRows(
     private val ui: NovelUi, private val open: (NovelChapter) -> Unit, private val focused: (Int) -> Unit,
     private val key: (Int, Int) -> Boolean, private val suppress: () -> Boolean,
 ) : RecyclerView.Adapter<NovelChapterRows.Holder>() {
+    private var boundaryIndex: Int? = null
     var items: List<NovelChapter> = emptyList(); private set
     inner class Holder(val row: LinearLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
-    fun submit(value: List<NovelChapter>) { items = value; notifyDataSetChanged() }
+    fun submit(value: List<NovelChapter>) { boundaryIndex = null; items = value; notifyDataSetChanged() }
     override fun getItemCount() = (items.size + 3) / 4
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val row = LinearLayout(ui.context).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = RecyclerView.LayoutParams(-1, ui.pt(83)); setPadding(0, ui.pt(5), 0, ui.pt(11)) }
@@ -247,23 +251,32 @@ internal class NovelChapterRows(
         val holder = Holder(row, buttons)
         buttons.forEachIndexed { col, button ->
             fun index() = holder.bindingAdapterPosition.takeUnless { it == RecyclerView.NO_POSITION }?.let { it * 4 + col }
-            button.setOnFocusChangeListener { _, hasFocus -> index()?.let { if (hasFocus) focused(it); style(button, items.getOrNull(it)) } }
+            button.setOnFocusChangeListener { _, hasFocus -> index()?.let { if (!hasFocus && boundaryIndex == it) boundaryIndex = null; if (hasFocus) focused(it); style(button, items.getOrNull(it), it) } }
             button.setOnClickListener { index()?.let(items::getOrNull)?.let(open) }
-            button.setOnKeyListener { _, code, event -> event.action == KeyEvent.ACTION_DOWN && index()?.let { key(it, code) } == true }
+            button.setOnKeyListener { _, code, event ->
+                event.action == KeyEvent.ACTION_DOWN && index()?.let { current ->
+                    boundaryIndex = null
+                    val blocked = GridBoundaryPolicy.blocked(current, items.size, 4, code)
+                    val handled = key(current, code)
+                    if (blocked && button.hasFocus()) { boundaryIndex = current; style(button, items.getOrNull(current), current) }
+                    handled
+                } == true
+            }
         }; return holder
     }
-    private fun style(button: TextView, chapter: NovelChapter?) {
-        val focus = button.hasFocus() && !suppress()
-        button.background = ui.shape(0xFF1E2530.toInt(), 10, Color.WHITE.takeIf { focus })
-        button.setTextColor(if (chapter?.restricted == true) 0xFFB7AA98.toInt() else if (focus) Color.WHITE else 0xFFBDC7D7.toInt())
+    private fun style(button: TextView, chapter: NovelChapter?, index: Int) {
+        val focus = button.hasFocus() && (!suppress() || boundaryIndex == index)
+        if (button.tag != focus) { button.tag = focus; button.background = ui.shape(0xFF1E2530.toInt(), 10, Color.WHITE.takeIf { focus }) }
+        val color = if (chapter?.restricted == true) 0xFFB7AA98.toInt() else if (focus) Color.WHITE else 0xFFBDC7D7.toInt()
+        if (button.currentTextColor != color) button.setTextColor(color)
     }
     override fun onBindViewHolder(holder: Holder, position: Int) {
         holder.buttons.forEachIndexed { col, button ->
             val chapter = items.getOrNull(position * 4 + col)
             button.visibility = if (chapter == null) View.INVISIBLE else View.VISIBLE
-            button.text = chapter?.let { (if (it.restricted) "🔒  " else "") + it.title }.orEmpty(); style(button, chapter)
+            button.text = chapter?.let { (if (it.restricted) "🔒  " else "") + it.title }.orEmpty(); style(button, chapter, position * 4 + col)
         }
     }
     fun focus(list: RecyclerView, index: Int) = (list.findViewHolderForAdapterPosition(index / 4) as? Holder)?.buttons?.getOrNull(index % 4)?.requestFocus() == true
-    fun refresh(list: RecyclerView) { for (i in 0 until list.childCount) (list.getChildViewHolder(list.getChildAt(i)) as? Holder)?.takeIf { it.bindingAdapterPosition >= 0 }?.let { holder -> holder.buttons.forEachIndexed { col, button -> style(button, items.getOrNull(holder.bindingAdapterPosition * 4 + col)) } } }
+    fun refresh(list: RecyclerView) { for (i in 0 until list.childCount) (list.getChildViewHolder(list.getChildAt(i)) as? Holder)?.takeIf { it.bindingAdapterPosition >= 0 }?.let { holder -> holder.buttons.forEachIndexed { col, button -> val index = holder.bindingAdapterPosition * 4 + col; style(button, items.getOrNull(index), index) } } }
 }

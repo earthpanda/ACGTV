@@ -1,4 +1,8 @@
 <resources>
+    <style name="ReaderSettingsAnimation">
+        <item name="android:windowEnterAnimation">@anim/reader_settings_enter</item>
+        <item name="android:windowExitAnimation">@anim/reader_settings_exit</item>
+    </style>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
         <item name="android:windowActionModeOverlay">true</item>

@@ -1,6 +1,9 @@
 package com.earthpanda.acgtv
 
 import android.app.AlertDialog
+import android.app.Dialog
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.graphics.Typeface
 import android.os.Bundle
 import android.os.SystemClock
@@ -10,11 +13,15 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.Window
+import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.lifecycle.lifecycleScope
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
 import com.bumptech.glide.Glide
 import com.bumptech.glide.load.DataSource
 import com.bumptech.glide.load.engine.GlideException
@@ -26,6 +33,11 @@ import com.bumptech.glide.load.model.LazyHeaders
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -45,7 +57,6 @@ class NovelReaderActivity : TvActivity() {
     private lateinit var progress: TextView
     private lateinit var previous: TextView
     private lateinit var next: TextView
-    private lateinit var settings: TextView
     private lateinit var clock: TextView
     private lateinit var spinner: LoadingIndicator
     private val repository = NovelRepository()
@@ -58,9 +69,11 @@ class NovelReaderActivity : TvActivity() {
     private var job: Job? = null
     private var layoutJob: Job? = null
     private var prefetch: Job? = null
+    private val warming = LinkedHashMap<String, Deferred<NovelContent>>()
+    private var prefetchFor: String? = null
     private var generation = 0
     private var lastTurn = 0L
-    private var dialog: AlertDialog? = null
+    private var dialog: Dialog? = null
     private var pendingOffset = 0
     private var suppressInitialSave = true
 
@@ -85,12 +98,10 @@ class NovelReaderActivity : TvActivity() {
     private fun build() {
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(pt(90), 0, pt(90), 0) }
-        header.addView(ui.button("‹") { finish() }, LinearLayout.LayoutParams(pt(52), pt(46)))
         header.addView(ui.label(book.title, 17f, ui.muted).apply { setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END },
-            LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = pt(20) })
+            LinearLayout.LayoutParams(0, -1, 1f))
         clock = ui.label("", 17f, ui.muted); header.addView(clock, LinearLayout.LayoutParams(pt(105), -1))
         spinner = LoadingIndicator(this, ::pt, compact = true); header.addView(spinner, LinearLayout.LayoutParams(pt(40), pt(40)))
-        settings = ui.button("阅读设置") { showSettings() }; header.addView(settings)
         root.addView(header, LinearLayout.LayoutParams(-1, pt(96)))
         val article = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pt(165), pt(47), pt(165), pt(48)) }
         kicker = ui.label(book.source.label, 16f, ui.muted); article.addView(kicker, LinearLayout.LayoutParams(-1, pt(28)))
@@ -112,10 +123,15 @@ class NovelReaderActivity : TvActivity() {
         status = ui.button("正在加载章节…") { requested?.let { load(it, pendingOffset) } }.apply { maxLines = 3; setSingleLine(false); gravity = Gravity.CENTER; setTextSize(android.util.TypedValue.COMPLEX_UNIT_PT, 19f) }
         content.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         article.addView(content, LinearLayout.LayoutParams(-1, 0, 1f)); root.addView(article, LinearLayout.LayoutParams(-1, 0, 1f))
-        val footer = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(pt(90), 0, pt(90), 0) }
-        previous = ui.button("‹  上一页") { turn(-1) }; footer.addView(previous)
-        progress = ui.label("", 15f, ui.muted).apply { gravity = Gravity.CENTER }; footer.addView(progress, LinearLayout.LayoutParams(0, -1, 1f))
-        next = ui.button("下一页  ›") { turn(1) }; footer.addView(next)
+        val footer = FrameLayout(this).apply { setPadding(pt(90), 0, pt(90), 0) }
+        previous = ui.button("上一页") { turn(-1) }; footer.addView(previous, FrameLayout.LayoutParams(-2, pt(56), Gravity.START or Gravity.CENTER_VERTICAL))
+        progress = ui.label("", 15f, ui.muted).apply { gravity = Gravity.CENTER }; footer.addView(progress, FrameLayout.LayoutParams(pt(600), -1, Gravity.CENTER))
+        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        controls.addView(ui.label("按左右键进行翻页\n按 MENU 键进行设置", 15f, ui.muted).apply {
+            setSingleLine(false); maxLines = 2; gravity = Gravity.END or Gravity.CENTER_VERTICAL; setLineSpacing(pt(5).toFloat(), 1f)
+        }, LinearLayout.LayoutParams(pt(300), -1).apply { marginEnd = pt(24) })
+        next = ui.button("下一页") { turn(1) }; controls.addView(next, LinearLayout.LayoutParams(-2, pt(56)))
+        footer.addView(controls, FrameLayout.LayoutParams(-2, -1, Gravity.END))
         root.addView(footer, LinearLayout.LayoutParams(-1, pt(85))); setContentView(root); applyTheme()
         content.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB -> if (r-l != oldR-oldL || b-t != oldB-oldT) paginate(anchor()) }
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
@@ -132,12 +148,22 @@ class NovelReaderActivity : TvActivity() {
     private fun load(value: NovelChapter, offset: Int = 0) {
         if (job?.isActive == true && requested == value) return
         job?.cancel(); layoutJob?.cancel(); prefetch?.cancel(); val version = ++generation
+        prefetchFor = null
+        discardWarmExcept(setOf(value.url))
         requested = value; pendingOffset = offset
         spinner.visibility = View.VISIBLE; status.visibility = View.GONE; status.isFocusable = false
         if (body == null) { columns.visibility = View.INVISIBLE; image.visibility = View.GONE }
         job = lifecycleScope.launch {
             try {
-                val result = repository.content(book, value)
+                val pending = warming[value.url]
+                if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_content shared_prefetch=${pending != null}")
+                val result = if (pending == null) repository.content(book, value) else try {
+                    pending.await()
+                } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
+                    repository.content(book, value)
+                }
+                warming.remove(value.url)
                 if (version != generation) return@launch
                 if (result.restriction != null) {
                     spinner.visibility = View.GONE; status.visibility = View.VISIBLE
@@ -192,9 +218,28 @@ class NovelReaderActivity : TvActivity() {
         progress.text = "${pageIndex+1} / ${pages.size} 页  ·  第 ${index+1} / ${chapters.size} 章"
         clock.text = java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date())
         store.saveProgress(book, current, value.offset)
-        if (pageIndex >= pages.size - 2 && prefetch?.isActive != true) {
-            chapters.getOrNull(index+1)?.takeUnless { it.restricted }?.let { upcoming ->
-                prefetch = lifecycleScope.launch { try { repository.content(book, upcoming) } catch (e: CancellationException) { throw e } catch (_: Exception) {} }
+        prefetchNeighbors(current)
+    }
+    private fun discardWarmExcept(keep: Set<String>) {
+        val unused = warming.keys.filterNot { it in keep }
+        unused.forEach { warming.remove(it)?.cancel() }
+    }
+    private fun prefetchNeighbors(current: NovelChapter) {
+        if (prefetchFor == current.url) return
+        prefetchFor = current.url; prefetch?.cancel()
+        val neighbors = NovelPrefetchPolicy.neighbors(detail?.chapters.orEmpty(), current)
+        discardWarmExcept(neighbors.mapTo(mutableSetOf()) { it.url })
+        prefetch = lifecycleScope.launch {
+            delay(250)
+            // Sequential work keeps decoding and parsing from competing with the first page.
+            for (neighbor in neighbors) {
+                if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_prefetch_start chapter_index=${detail?.chapters?.indexOf(neighbor)}")
+                val pending = warming.getOrPut(neighbor.url) {
+                    lifecycleScope.async(Dispatchers.IO) { repository.content(book, neighbor) }
+                }
+                try { pending.await(); if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_prefetch_ready chapter_index=${detail?.chapters?.indexOf(neighbor)}") }
+                catch (e: CancellationException) { throw e }
+                catch (_: Exception) { if (warming[neighbor.url] === pending) warming.remove(neighbor.url) }
             }
         }
     }
@@ -216,22 +261,58 @@ class NovelReaderActivity : TvActivity() {
     }
     private fun showSettings() {
         if (dialog?.isShowing == true) return
-        val panel = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(pt(28), pt(18), pt(28), pt(16)) }
-        fun group(labels: List<String>, choose: (Int) -> Unit) {
-            val row = LinearLayout(this)
-            labels.forEachIndexed { index, label -> row.addView(ui.button(label) { choose(index) }, LinearLayout.LayoutParams(0, pt(56), 1f).apply { marginEnd = pt(12) }) }
-            panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = pt(18) })
+        val panel = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(pt(40), pt(44), pt(40), pt(36))
+            setBackgroundColor(0xFF1B202A.toInt())
         }
-        group(listOf("夜色", "暖纸", "纯黑")) { store.theme = listOf("dark", "paper", "ink")[it]; applyTheme() }
-        val size = ui.label("字号 ${store.font} pt", 21f); panel.addView(size, LinearLayout.LayoutParams(-1, pt(44)))
+        panel.addView(ui.label("阅读设置", 34f).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(-1, pt(60)))
+        panel.addView(ui.label("调整到适合你的阅读方式", 18f, ui.muted), LinearLayout.LayoutParams(-1, pt(44)))
+        var initialFocus: View? = null
+        fun section(label: String) { panel.addView(ui.label(label, 20f, ui.muted), LinearLayout.LayoutParams(-1, pt(48)).apply { topMargin = pt(18) }) }
+        fun group(labels: List<String>, selected: Int? = null, choose: (Int) -> Unit) {
+            val row = LinearLayout(this)
+            val buttons = labels.map { ui.button(it) {}.apply { setPadding(pt(10), 0, pt(10), 0) } }
+            fun refresh(index: Int) { buttons.forEachIndexed { i, button -> button.isSelected = i == index; button.onFocusChangeListener?.onFocusChange(button, button.hasFocus()) } }
+            buttons.forEachIndexed { index, button ->
+                button.setOnClickListener { choose(index); if (selected != null) refresh(index) }
+                row.addView(button, LinearLayout.LayoutParams(0, pt(62), 1f).apply { if (index < buttons.lastIndex) marginEnd = pt(12) })
+            }
+            if (selected != null) refresh(selected)
+            if (initialFocus == null) initialFocus = buttons.getOrNull(selected ?: 0)
+            panel.addView(row, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = pt(12) })
+        }
+        section("阅读背景")
+        group(listOf("夜色", "暖纸", "纯黑"), listOf("dark", "paper", "ink").indexOf(store.theme).coerceAtLeast(0)) { store.theme = listOf("dark", "paper", "ink")[it]; applyTheme() }
+        val size = ui.label("字号 ${store.font} pt", 20f, ui.muted)
+        panel.addView(size, LinearLayout.LayoutParams(-1, pt(48)).apply { topMargin = pt(18) })
         group(listOf("A−", "A＋")) { val offset = anchor(); store.font += if (it == 0) -2 else 2; size.text = "字号 ${store.font} pt"; paginate(offset) }
-        group(listOf("紧凑", "舒适", "宽松")) { val offset = anchor(); store.leading = listOf(1.65f, 1.95f, 2.2f)[it]; paginate(offset) }
+        section("行间距")
+        group(listOf("紧凑", "舒适", "宽松"), listOf(1.65f, 1.95f, 2.2f).indexOfFirst { kotlin.math.abs(it - store.leading) < 0.05f }.coerceAtLeast(0)) { val offset = anchor(); store.leading = listOf(1.65f, 1.95f, 2.2f)[it]; paginate(offset) }
+        section("章节导航")
         group(listOf("上一章", "章节目录", "下一章")) { choice ->
             if (choice == 1) { dialog?.dismiss(); chooseChapter() }
             else { val chapters = detail?.chapters.orEmpty(); val index = chapters.indexOfFirst { it.url == chapter?.url }; chapters.getOrNull(index + if (choice == 0) -1 else 1)?.let { dialog?.dismiss(); load(it) } }
         }
-        dialog = AlertDialog.Builder(this).setTitle("阅读设置").setView(panel).setPositiveButton("继续阅读") { _, _ -> content.requestFocus() }.create()
-        dialog?.setOnDismissListener { content.requestFocus() }; dialog?.show(); dialog?.window?.setLayout(pt(760), -2)
+        panel.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        panel.addView(ui.button("继续阅读", true) { dialog?.dismiss() }, LinearLayout.LayoutParams(-1, pt(62)))
+        panel.addView(ui.label("MENU / 返回 · 收起设置", 17f, ui.muted).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, pt(58)))
+        val drawer = Dialog(this)
+        drawer.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        drawer.setContentView(panel); drawer.setCanceledOnTouchOutside(true)
+        drawer.setOnDismissListener { if (dialog === drawer) dialog = null; content.requestFocus() }
+        drawer.setOnKeyListener { _, key, event ->
+            if (key == KeyEvent.KEYCODE_MENU) { if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) drawer.dismiss(); true } else false
+        }
+        drawer.window?.apply {
+            setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT)); decorView.setPadding(0, 0, 0, 0)
+            setGravity(Gravity.END); addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND); setDimAmount(0.12f)
+            attributes = attributes.apply { windowAnimations = R.style.ReaderSettingsAnimation }
+        }
+        dialog = drawer; drawer.show(); drawer.window?.let { window ->
+            window.setLayout(pt(600), -1)
+            WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
+        }
+        initialFocus?.apply { isFocusableInTouchMode = true; requestFocus() }
     }
     private fun chooseChapter() {
         val value = detail ?: return
@@ -241,19 +322,29 @@ class NovelReaderActivity : TvActivity() {
         }.setNegativeButton("返回", null).show()
     }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0 && dialog?.isShowing != true) showSettings()
+            return true
+        }
         if (::content.isInitialized && dialog?.isShowing != true && content.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> {
                     if (event.repeatCount == 0 || SystemClock.uptimeMillis() - lastTurn > 180) { lastTurn = SystemClock.uptimeMillis(); turn(if (event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP)) -1 else 1) }; return true
                 }
-                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER, KeyEvent.KEYCODE_MENU -> { if (status.visibility == View.VISIBLE && status.isFocusable) status.performClick() else showSettings(); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> { settings.requestFocus(); return true }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (status.visibility == View.VISIBLE && status.isFocusable) status.performClick(); return true }
+                KeyEvent.KEYCODE_DPAD_UP -> return true
                 KeyEvent.KEYCODE_DPAD_DOWN -> { next.requestFocus(); return true }
             }
         }
         return super.dispatchKeyEvent(event)
     }
     override fun onSaveInstanceState(outState: Bundle) { outState.putInt("offset", anchor()); outState.putString("chapter", chapter?.url ?: requested?.url); super.onSaveInstanceState(outState) }
-    override fun onPause() { if (!suppressInitialSave) chapter?.let { store.saveProgress(book, it, anchor()) }; prefetch?.cancel(); super.onPause() }
+    override fun onResume() { super.onResume(); if (body != null) chapter?.let(::prefetchNeighbors) }
+    override fun onPause() {
+        if (!suppressInitialSave) chapter?.let { store.saveProgress(book, it, anchor()) }
+        prefetch?.cancel(); prefetchFor = null
+        discardWarmExcept(if (job?.isActive == true) setOfNotNull(requested?.url) else emptySet())
+        super.onPause()
+    }
     override fun onDestroy() { dialog?.dismiss(); if (::image.isInitialized) Glide.with(applicationContext).clear(image); super.onDestroy() }
 }

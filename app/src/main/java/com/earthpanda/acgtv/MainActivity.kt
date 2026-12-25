@@ -160,7 +160,6 @@ class MainActivity : TvActivity() {
         transaction.show(target).setMaxLifecycle(target, Lifecycle.State.RESUMED)
             .setPrimaryNavigationFragment(target).commitNow()
         displayedPage = page
-        if (target is SearchFragment) target.setSearchSource(searchSource)
         (target as? TvPage)?.setPageActive(true)
         contentHost.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         contentHost.visibility = View.VISIBLE

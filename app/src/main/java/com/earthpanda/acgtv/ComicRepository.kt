@@ -227,7 +227,7 @@ class ComicRepository {
 
     private suspend fun kuaikanList(recent: Boolean, keyword: String?, cursor: String?): ComicPage {
         val page = cursor?.toIntOrNull()?.takeIf { it > 0 } ?: 1
-        val limit = 24
+        val limit = if (keyword == null) 24 else 20
         val url = if (keyword == null) "https://m.kuaikanmanhua.com/search/mini/topic/multi_filter?page=$page&size=$limit&tag_id=0&update_status=0&pay_status=0&sort=${if (recent) 3 else 2}&fav_filter=0&gender=0"
             else "https://api.kkmh.com/v1/search/topic?q=${URLEncoder.encode(keyword, "UTF-8")}&since=${(page - 1) * limit}&size=$limit"
         val json = JSONObject(get(url))

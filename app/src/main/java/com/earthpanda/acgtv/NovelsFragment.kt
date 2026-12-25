@@ -8,6 +8,7 @@ import android.os.Parcelable
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -25,6 +26,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.LinearLayoutManager
+import androidx.core.view.doOnPreDraw
 import com.bumptech.glide.Glide
 import kotlinx.coroutines.launch
 
@@ -40,10 +42,16 @@ open class NovelsFragment : Fragment(), TvPage {
     private var desired = NovelQuery()
     private var displayed: NovelQuery? = null
     private val positions = mutableMapOf<NovelQuery, Pair<Parcelable?, Int>>()
+    private val contentFocusQueries = mutableSetOf<NovelQuery>()
+    private var pagingInteraction = 0L
+    private var requestedInteraction = 0L
+    private var touchGestureTime = Long.MIN_VALUE
+    private var forwardNavigation = false
     private var types: RecyclerView? = null
     private var typeAdapter: NovelTypeAdapter? = null
     private var typeLayout: Parcelable? = null
     private var warmed = 0
+    private var measuredBooks = -1
     private var imagesPaused = false
     protected open val shelfRoot = false
     private val prewarm = object : Runnable {
@@ -67,12 +75,24 @@ open class NovelsFragment : Fragment(), TvPage {
             val list = grid ?: return
             if (!active || !isResumed) return
             if (list.isComputingLayout) { list.postOnAnimation(this); return }
+            val value = model.state.value
+            if (!value.ready || value.loading || value.error != null || value.next == null || pagingInteraction <= requestedInteraction) return
+            val posters = adapter?.posters ?: return
+            var last = -1
+            for (i in 0 until list.childCount) {
+                val child = list.getChildAt(i)
+                if (child.bottom <= 0 || child.top >= list.height) continue
+                val holder = list.getChildViewHolder(child)
+                if (holder.bindingAdapter === posters) last = maxOf(last, holder.bindingAdapterPosition)
+            }
+            if (!NovelPagingPolicy.nearEnd(value.books.size, last, if (list.hasFocus()) posters.focusedIndex(list) else null)) return
+            requestedInteraction = pagingInteraction
             model.more()
         }
     }
     private fun scheduleMore() { grid?.let { it.removeCallbacks(more); if (active) it.postOnAnimation(more) } }
     private val focusObserver = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
-        if (grid?.hasFocus() != true) { releaseNavigation(); scheduleCovers() }
+        if (active && isResumed && grid?.hasFocus() != true) { releaseNavigation(); scheduleCovers() }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -80,14 +100,18 @@ open class NovelsFragment : Fragment(), TvPage {
         desired = NovelQuery(novelSource,
             false, savedInstanceState?.getString("keyword").orEmpty(), shelf = shelfRoot,
             category = savedInstanceState?.getString("category") ?: novelSource.categories.first().id)
+        if (savedInstanceState?.getBoolean("contentFocused") == true) contentFocusQueries.add(desired)
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("novel-source", desired.source.name); outState.putBoolean("recent", desired.recent)
         outState.putString("keyword", desired.keyword); super.onSaveInstanceState(outState)
         outState.putString("category", desired.category)
+        outState.putBoolean("contentFocused", desired in contentFocusQueries)
     }
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
+        val viewStarted = android.os.SystemClock.elapsedRealtime()
         warmed = 0
+        measuredBooks = -1
         ui = NovelUi(requireContext()); navigation = GridNavigation(resources.displayMetrics.xdpi / 72f)
         val root = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(ui.background) }
         val header = LinearLayout(requireContext()).apply { orientation = LinearLayout.VERTICAL; setPadding(ui.pt(56), ui.pt(35), ui.pt(56), ui.pt(12)) }
@@ -118,22 +142,25 @@ open class NovelsFragment : Fragment(), TvPage {
             setPadding(ui.pt(60), 0, ui.pt(40), 0)
         }
         grid = list
+        list.setOnTouchListener { _, event ->
+            if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) && event.downTime != touchGestureTime) {
+                touchGestureTime = event.downTime; pagingInteraction++; focusVersion++
+            }
+            false
+        }
         adapter = NovelCatalogAdapter(ui, { index, book ->
             focusedIndex = index; savePosition()
             startActivity(Intent(requireContext(), NovelDetailActivity::class.java).putNovel(book))
         }, { index ->
             focusedIndex = index
-            displayed?.let { positions[it] = list.layoutManager?.onSaveInstanceState() to index }
-            if (index >= (adapter?.books?.size ?: 0) - 12) scheduleMore()
+            displayed?.let { contentFocusQueries.add(it); positions[it] = list.layoutManager?.onSaveInstanceState() to index }
+            if (forwardNavigation && index >= (adapter?.books?.size ?: 0) - 12) scheduleMore()
         }, ::moveFrom, { navigation.suppressFocusVisuals }, { navigation.animateFocus }, ::scheduleCovers) { model.retry() }
         list.adapter = adapter?.recyclerAdapter
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) { if (newState == RecyclerView.SCROLL_STATE_IDLE) { scheduleCovers(); list.post(prewarm) } }
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                if (dy == 0 || !active) return
-                val last = (0 until list.childCount).map { list.getChildAt(it) }.filter { it.bottom > 0 && it.top < list.height }
-                    .maxOfOrNull { list.getChildAdapterPosition(it) } ?: return
-                if (last >= (adapter?.posters?.itemCount ?: 0) - 2) scheduleMore()
+                if (dy > 0 && active) scheduleMore()
             }
         })
         list.addItemDecoration(object : RecyclerView.ItemDecoration() {
@@ -143,6 +170,7 @@ open class NovelsFragment : Fragment(), TvPage {
             }
         })
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
+        if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "library_view source=$novelSource create_ms=${android.os.SystemClock.elapsedRealtime()-viewStarted}")
         return root
     }
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
@@ -164,17 +192,32 @@ open class NovelsFragment : Fragment(), TvPage {
         val list = grid ?: return
         val changed = displayed != value.query
         val previousBooks = adapter?.books.orEmpty()
-        val appendPosition = if (!changed && previousBooks.isNotEmpty() && value.books.size > previousBooks.size)
-            list.layoutManager?.onSaveInstanceState() else null
-        if (changed) { displayed = value.query; restoredQuery = null; focusedIndex = positions[value.query]?.second ?: 0; preferredColumn = focusedIndex % COMIC_COLUMNS }
+        val focusKey = if (!changed && list.hasFocus()) previousBooks.getOrNull(focusedIndex)?.key else null
+        val navigationVersion = focusVersion
+        if (changed) { displayed = value.query; restoredQuery = null; focusedIndex = positions[value.query]?.second ?: 0; preferredColumn = focusedIndex % COMIC_COLUMNS; requestedInteraction = pagingInteraction }
         title?.text = if (value.query.shelf) "我的书架" else if (value.query.keyword.isBlank()) novelSource.label else "搜索 · ${value.query.keyword}"
         options?.visibility = if (value.query.shelf) View.GONE else View.VISIBLE
+        val submitted = android.os.SystemClock.elapsedRealtime()
+        val measure = BuildConfig.DEBUG && value.books.isNotEmpty() && (changed || measuredBooks != value.books.size)
         adapter?.submit(value) {
             if (displayed != value.query || grid !== list) return@submit
-            appendPosition?.let { list.layoutManager?.onRestoreInstanceState(it) }
             if (restoredQuery != value.query && value.books.isNotEmpty()) { positions[value.query]?.first?.let { list.layoutManager?.onRestoreInstanceState(it) }; restoredQuery = value.query }
             if (pendingFocus && value.books.isNotEmpty()) { pendingFocus = false; moveTo(focusedIndex.coerceIn(value.books.indices), false) }
+            if (focusKey != null && navigationVersion == focusVersion && active && isResumed && !navigation.isHeld) {
+                val refreshedIndex = value.books.indexOfFirst { it.key == focusKey }
+                if (refreshedIndex >= 0 && adapter?.posters?.focusedIndex(list) != refreshedIndex) {
+                    preferredColumn = refreshedIndex % COMIC_COLUMNS; moveTo(refreshedIndex, false)
+                }
+            }
             scheduleCovers()
+            if (value.ready && !value.loading && value.error == null) scheduleMore()
+            if (measure) {
+                measuredBooks = value.books.size
+                val committed = android.os.SystemClock.elapsedRealtime()
+                list.doOnPreDraw {
+                    android.util.Log.w("ACGTVNovel", "catalog_draw source=${value.query.source} category=${value.query.category} books=${value.books.size} commit_ms=${committed-submitted} frame_ms=${android.os.SystemClock.elapsedRealtime()-submitted} attached_rows=${list.childCount}")
+                }
+            }
         }
     }
     private fun updateTabs() {
@@ -229,6 +272,11 @@ open class NovelsFragment : Fragment(), TvPage {
         navigation.clear(); intendedIndex = null; adapter?.refreshFocus(grid, navigation.suppressFocusVisuals); scheduleCovers()
     }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            focusVersion++
+            forwardNavigation = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+            if (grid?.hasFocus() == true && forwardNavigation) pagingInteraction++
+        }
         val wasHeld = navigation.isHeld; if (grid?.hasFocus() == true || event.action == KeyEvent.ACTION_UP) navigation.onKey(event)
         if (navigation.isHeld) { navigation.suppressFocusVisuals = true; adapter?.refreshFocus(grid, navigation.suppressFocusVisuals); if (!imagesPaused) { Glide.with(this).pauseRequests(); imagesPaused = true } }
         if (event.action == KeyEvent.ACTION_UP && wasHeld && !navigation.isHeld) {
@@ -246,7 +294,9 @@ open class NovelsFragment : Fragment(), TvPage {
         }
     }
     override fun focusContent() {
+        val fromTypes = types?.hasFocus() == true
         loader?.flush()
+        if (!fromTypes && desired !in contentFocusQueries) { pendingFocus = false; focusSelectedType(); return }
         if (adapter?.books?.isNotEmpty() == true) moveTo(focusedIndex, false)
         else { pendingFocus = true; focusSelectedType() }
     }

@@ -172,8 +172,10 @@ open class ComicSourceFragment : Fragment(), TvPage {
     }
 
     override fun focusContent() {
+        val fromTabs = hotTab?.hasFocus() == true || recentTab?.hasFocus() == true
         tabLoader?.flush()
-        currentCatalog?.focusContent()
+        if (fromTabs || currentCatalog?.hasCatalogFocusMemory() == true) currentCatalog?.focusContent()
+        else focusSelectedTab()
     }
     override fun handleKeyEvent(event: KeyEvent) = tabLoader?.isPending != true && currentCatalog?.handleKeyEvent(event) == true
     override fun handleBack() = currentCatalog?.handleBack() == true
@@ -194,6 +196,5 @@ class ComicCatalogFragment : ContentFragment() {
     override val recentCatalog get() = requireArguments().getBoolean("recent")
 }
 
-class SearchFragment : ContentFragment() { override val pageSection = MainSection.SEARCH }
 class SettingsFragment : ContentFragment() { override val pageSection = MainSection.SETTINGS }
 class ComicDetailFragment : ContentFragment() { override val detailHost = true }

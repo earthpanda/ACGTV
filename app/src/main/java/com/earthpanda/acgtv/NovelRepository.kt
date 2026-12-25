@@ -3,12 +3,24 @@ package com.earthpanda.acgtv
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import okhttp3.Call
 import okhttp3.Callback
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
+import okhttp3.EventListener
+import okhttp3.Connection
+import okhttp3.Handshake
+import okhttp3.Protocol
+import android.os.SystemClock
+import android.util.Log
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Proxy
 import org.jsoup.Jsoup
 import org.jsoup.nodes.Element
 import org.jsoup.nodes.Node
@@ -52,6 +64,16 @@ sealed interface NovelBlock {
 data class NovelContent(val blocks: List<NovelBlock>, val restriction: String? = null)
 
 internal object NovelParser {
+    fun checkResponse(html: String) {
+        if (!html.trimStart().startsWith("{")) return
+        val response = org.json.JSONObject(html)
+        val code = response.optInt("code", 0)
+        if (code < 0 || code == 429) {
+            val message = response.optString("msg").ifBlank { "来源暂时无法提供搜索结果" }
+            if (code == 429 || message.contains("过频") || message.contains("频繁")) throw SearchRateLimitException()
+            throw IOException(message)
+        }
+    }
     private val bookId = Regex("/book/(\\d+)(?:\\.html)?(?:$|[?#])")
     private fun id(href: String) = bookId.find(href)?.groupValues?.get(1)
     private fun image(element: Element?): String = element?.let {
@@ -63,6 +85,7 @@ internal object NovelParser {
         element.select(".vip, .lock, .icon-lock, [title*=VIP], [title*=付费]").isNotEmpty()
 
     fun list(source: NovelSource, html: String, url: String, page: Int, category: String = source.categories.first().id): NovelPage {
+        checkResponse(html)
         val doc = Jsoup.parse(html, url)
         val books = if (source == NovelSource.LINOVEL) {
             doc.select(".rank-book, a.search-book").mapNotNull { row ->
@@ -75,13 +98,15 @@ internal object NovelParser {
                     row.selectFirst(".book-intro")?.text().orEmpty())
             }
         } else {
-            val metadata = doc.select("[data-info]").mapNotNull { row ->
+            val isSearch = url.contains("/www/search")
+            val metadata = if (isSearch) emptyList() else doc.select("[data-info]").mapNotNull { row ->
                 val fields = row.text().split("###")
                 if (fields.size < 5 || !row.attr("data-info").all(Char::isDigit) || fields[1].isBlank()) return@mapNotNull null
                 NovelBook(row.attr("data-info"), fields[1], fields[4], fields[2].takeIf { it.startsWith("https://") }.orEmpty(),
                     source, listOf(fields[3]), fields.getOrNull(10).orEmpty())
             }
-            if (metadata.isNotEmpty()) metadata else doc.select("a[href*=/book/]").mapNotNull { link ->
+            val links = if (isSearch) doc.select(".results_details1 a.results_del_R_bookname[href]") else doc.select("a[href*=/book/]")
+            if (metadata.isNotEmpty()) metadata else links.mapNotNull { link ->
                 val identifier = id(link.attr("href")) ?: return@mapNotNull null
                 val row = link.parents().firstOrNull { it.hasClass("results_details1") || it.tagName() == "li" } ?: return@mapNotNull null
                 val title = row.selectFirst(".results_del_R_bookname, .bookName, .book_name, h3, h2")?.text()
@@ -95,7 +120,7 @@ internal object NovelParser {
             doc.select("a[href*=page=]").any { link ->
                 Regex("[?&]page=(\\d+)").find(link.attr("href"))?.groupValues?.get(1)?.toIntOrNull() == page + 1
             }
-        } else doc.select(".PageIn a[page]").any { it.attr("page").toIntOrNull() == page + 1 }
+        } else doc.select(".PageIn a[page], .informPageIn a[page]").any { it.attr("page").toIntOrNull() == page + 1 }
         return NovelPage(books, (page + 1).takeIf { next && books.isNotEmpty() })
     }
 
@@ -164,23 +189,42 @@ internal object NovelParser {
 
 class NovelRepository {
     companion object {
-        private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS).build()
+        private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
+            .eventListenerFactory { call -> call.request().tag(NovelNetworkTiming::class.java) ?: EventListener.NONE }.build()
         private val details = android.util.LruCache<String, NovelDetail>(8)
         private val chapters = android.util.LruCache<String, NovelContent>(4)
+        private val searchLock = Mutex()
+        private var lastSearchFinished = 0L
+        private var searchResumeAt = 0L
     }
     suspend fun list(source: NovelSource, recent: Boolean = false, page: Int = 1, keyword: String = "", category: String = source.categories.first().id): NovelPage = withContext(Dispatchers.IO) {
         val kind = source.categories.firstOrNull { it.id == category } ?: source.categories.first()
         val url = if (source == NovelSource.LINOVEL) {
             if (keyword.isBlank()) "${source.base}/cat/${kind.id}.html?sort=${if (recent) "updates" else "hot"}&page=$page"
             else "${source.base}/search/?kw=${java.net.URLEncoder.encode(keyword, "UTF-8")}&page=$page"
-        } else if (keyword.isNotBlank()) "${source.base}/www/search"
+        } else if (keyword.isNotBlank()) "${source.base}/www/search?keyword=${java.net.URLEncoder.encode(keyword, "UTF-8")}&type=1&page=$page"
         else "${source.base}/www/index/stack/1-0-0-0-${kind.id.replace(':', '-')}-0-0-0-${if (recent) 0 else 1}-0?page=$page.html"
         val request = Request.Builder().url(url).header("Referer", source.base + "/")
-            .header("User-Agent", "Mozilla/5.0 (Android) ACGTV")
-        if (source == NovelSource.KANA && keyword.isNotBlank()) request.post(FormBody.Builder().add("keyword", keyword).add("type", "1").build())
         val started = android.os.SystemClock.elapsedRealtime()
-        val pageResult = NovelParser.list(source, fetch(request.build()), url, page, kind.id)
-        if (BuildConfig.DEBUG) android.util.Log.d("ACGTVNovel", "catalog source=$source page=$page books=${pageResult.books.size} next=${pageResult.next} elapsed_ms=${android.os.SystemClock.elapsedRealtime()-started}")
+        val timing = if (BuildConfig.DEBUG) NovelNetworkTiming() else null
+        if (timing != null) {
+            request.tag(NovelNetworkTiming::class.java, timing)
+            Log.w("ACGTVNovel", "catalog_start source=$source category=${kind.id} page=$page")
+        }
+        val html = if (source == NovelSource.LINOVEL && keyword.isNotBlank()) searchLock.withLock {
+            // Search responses are rate limited, including requests for consecutive pages.
+            val remaining = searchResumeAt - SystemClock.elapsedRealtime()
+            if (remaining > 0) throw SearchRateLimitException(remaining)
+            delay((1200L - (SystemClock.elapsedRealtime() - lastSearchFinished)).coerceAtLeast(0))
+            try { fetch(request.build()).also(NovelParser::checkResponse) }
+            catch (e: SearchRateLimitException) {
+                searchResumeAt = SystemClock.elapsedRealtime() + e.waitMillis
+                throw e
+            } finally { lastSearchFinished = SystemClock.elapsedRealtime() }
+        } else fetch(request.build())
+        val fetched = SystemClock.elapsedRealtime(); val parseCpu = SystemClock.currentThreadTimeMillis()
+        val pageResult = NovelParser.list(source, html, url, page, kind.id)
+        if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "catalog source=$source category=${kind.id} page=$page books=${pageResult.books.size} chars=${html.length} network_ms=${fetched-started} parse_ms=${SystemClock.elapsedRealtime()-fetched} parse_cpu_ms=${SystemClock.currentThreadTimeMillis()-parseCpu} elapsed_ms=${SystemClock.elapsedRealtime()-started} ${timing?.summary()}")
         pageResult
     }
     suspend fun detail(book: NovelBook): NovelDetail = details.get(book.key) ?: withContext(Dispatchers.IO) {
@@ -195,10 +239,14 @@ class NovelRepository {
     private suspend fun fetch(request: Request): String = suspendCancellableCoroutine { continuation ->
         val call = client.newCall(request.newBuilder().header("User-Agent", "ACGTV/0.1").build()); continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
-            override fun onFailure(call: Call, e: IOException) { if (continuation.isActive) continuation.resumeWithException(e) }
+            override fun onFailure(call: Call, e: IOException) {
+                if (BuildConfig.DEBUG && request.tag(NovelNetworkTiming::class.java) != null) Log.w("ACGTVNovel", "catalog_network_failed error=${e.javaClass.simpleName} ${request.tag(NovelNetworkTiming::class.java)?.summary()}")
+                if (continuation.isActive) continuation.resumeWithException(e)
+            }
             override fun onResponse(call: Call, response: Response) {
                 try {
                     val text = response.use {
+                        if (it.code == 429) throw SearchRateLimitException(SearchRetryPolicy.delayMillis(it.header("Retry-After"), System.currentTimeMillis()))
                         if (!it.isSuccessful) throw IOException("来源暂时不可用（${it.code}），请重试")
                         val body = it.body ?: throw IOException("来源未返回内容")
                         body.charStream().use { reader ->
@@ -212,4 +260,21 @@ class NovelRepository {
             }
         })
     }
+}
+
+private class NovelNetworkTiming : EventListener() {
+    private val start = SystemClock.elapsedRealtime()
+    private var dnsStart = 0L; private var dnsMs = 0L
+    private var connectStart = 0L; private var connectMs = 0L
+    private var tlsStart = 0L; private var tlsMs = 0L
+    private var headersMs = 0L; private var connects = 0; private var reused = false
+    override fun dnsStart(call: Call, domainName: String) { dnsStart = SystemClock.elapsedRealtime() }
+    override fun dnsEnd(call: Call, domainName: String, inetAddressList: List<InetAddress>) { dnsMs += SystemClock.elapsedRealtime() - dnsStart }
+    override fun connectStart(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy) { connects++; connectStart = SystemClock.elapsedRealtime() }
+    override fun connectEnd(call: Call, inetSocketAddress: InetSocketAddress, proxy: Proxy, protocol: Protocol?) { connectMs += SystemClock.elapsedRealtime() - connectStart }
+    override fun secureConnectStart(call: Call) { tlsStart = SystemClock.elapsedRealtime() }
+    override fun secureConnectEnd(call: Call, handshake: Handshake?) { tlsMs += SystemClock.elapsedRealtime() - tlsStart }
+    override fun connectionAcquired(call: Call, connection: Connection) { reused = connects == 0 }
+    override fun responseHeadersEnd(call: Call, response: Response) { headersMs = SystemClock.elapsedRealtime() - start }
+    fun summary() = "dns_ms=$dnsMs connect_ms=$connectMs tls_ms=$tlsMs headers_ms=$headersMs connects=$connects reused=$reused"
 }

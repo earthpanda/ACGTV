@@ -48,7 +48,7 @@ internal class CatalogFooterAdapter(
         }
         val retryButton = TextView(parent.context).apply {
             setSingleLine()
-            text = "重试加载更多"
+            text = "重试"
             setTextColor(Color.WHITE)
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 20f)
             gravity = Gravity.CENTER

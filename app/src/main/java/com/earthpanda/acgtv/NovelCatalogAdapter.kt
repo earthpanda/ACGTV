@@ -75,10 +75,12 @@ internal class NovelCatalogAdapter(
     val recyclerAdapter = ConcatAdapter(ConcatAdapter.Config.Builder().setIsolateViewTypes(false).build(), header, posters, footer)
     fun submit(value: NovelCatalog, committed: () -> Unit) {
         val changed = state.books != value.books || state.query != value.query
+        val headerChanged = state.query != value.query || state.books.take(3) != value.books.take(3)
         state = value
-        if (changed) header.notifyItemChanged(0)
+        if (headerChanged) header.notifyItemChanged(0)
         footer.submit(value.loading, value.error ?: "暂无相关作品".takeIf { value.ready && value.books.isEmpty() && !value.query.shelf })
-        posters.submitItems(value.books.map { PosterItem(it, it.id, it.title, it.cover, it.author, it.source.name, it.source.bookUrl(it.id), true) }, committed)
+        if (changed) posters.submitItems(value.books.map { PosterItem(it, it.id, it.title, it.cover, it.author, it.source.name, it.source.bookUrl(it.id), true) }, committed)
+        else committed()
     }
     fun focus(list: RecyclerView, index: Int) = posters.focusCard(list, index)
     fun refreshFocus(list: RecyclerView?, suppressed: Boolean) {

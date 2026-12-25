@@ -28,6 +28,15 @@ class NovelParserTest {
         assertEquals(1, result.books.size); assertEquals("目标书", result.books.single().title)
         assertEquals("目标作者", result.books.single().author)
     }
+    @Test fun searchExcludesShortArticlesAndUsesItsOwnPaginationContainer() {
+        val html = """<div class="results_details1"><a class="results_del_R_bookname" href="/book/22.html">目标书</a></div>
+            <div class="searchShortArticle"><ul><li><a href="/book/99.html">不是长篇小说</a></li></ul></div>
+            <div class="informPageIn"><a page="2">下一页</a></div>"""
+        val result = NovelParser.list(NovelSource.KANA, html, "https://www.8kana.com/www/search?keyword=sample&page=1", 1)
+        assertEquals(listOf("22"), result.books.map { it.id }); assertEquals(2, result.next)
+        val empty = NovelParser.list(NovelSource.KANA, "<li><a href='/book/99.html'>短篇</a></li>", "https://www.8kana.com/www/search", 1)
+        assertTrue(empty.books.isEmpty()); assertNull(empty.next)
+    }
     @Test fun volumeOrderAndHiddenChaptersRemainComplete() {
         val html = """<h1 class="book-title">作品</h1><div class="book-index-tab"><div class="section-list">
             <div class="section"><h2 class="volume-title">第一卷</h2><div class="chapter-list">

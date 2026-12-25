@@ -1,6 +1,7 @@
 package com.earthpanda.acgtv
 
 import android.graphics.Color
+import android.content.Context
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
@@ -10,13 +11,13 @@ import android.util.Log
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
-import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.recyclerview.widget.AsyncListDiffer
 import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.RecyclerView
@@ -40,6 +41,18 @@ private const val CARD_HEIGHT = 352
 private const val ROW_TOP_INSET = 24
 private const val CARD_GAP = 24
 
+private class PosterImageView(context: Context) : ImageView(context) {
+    private var applyingDrawable = false
+    override fun setImageDrawable(drawable: Drawable?) {
+        applyingDrawable = true
+        try { super.setImageDrawable(drawable) } finally { applyingDrawable = false }
+    }
+    override fun requestLayout() {
+        // Poster bounds are fixed; changing a drawable's intrinsic size does not resize the row.
+        if (!applyingDrawable || width <= 0 || height <= 0) super.requestLayout()
+    }
+}
+
 internal open class PosterGridAdapter<T : Any>(
     private val pt: (Number) -> Int,
     private val onClick: (Int, T) -> Unit,
@@ -56,6 +69,7 @@ internal open class PosterGridAdapter<T : Any>(
         override fun areContentsTheSame(old: Row<T>, new: Row<T>) = old == new
     })
     private var latest = emptyList<PosterItem<T>>()
+    private var boundaryIndex: Int? = null
     private val preparedCards = ArrayDeque<Card>()
     private val focusInterpolator = PathInterpolator(0.3f, 0.35f, 0.15f, 0.89f)
     private val titleTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
@@ -66,7 +80,7 @@ internal open class PosterGridAdapter<T : Any>(
         if (differ.currentList == rows) onCommitted() else differ.submitList(rows, onCommitted)
     }
 
-    inner class Card(val root: ConstraintLayout, private val poster: FrameLayout,
+    inner class Card(val root: FrameLayout, private val poster: FrameLayout,
                      private val cover: ImageView, private val title: TextView, private val fallback: TextView) {
         private var item: PosterItem<T>? = null
         private var coverPending = false
@@ -79,10 +93,10 @@ internal open class PosterGridAdapter<T : Any>(
         fun bind(comic: PosterItem<T>?) {
             root.visibility = if (comic == null) View.INVISIBLE else View.VISIBLE
             if (item == comic) return
-            Glide.with(cover.context.applicationContext).clear(cover)
+            if (item != null) Glide.with(cover.context.applicationContext).clear(cover)
             item = comic
-            fallback.text = comic?.title.orEmpty()
-            fallback.visibility = if (comic?.textFallback == true) View.VISIBLE else View.GONE
+            if (comic?.textFallback == true && !TextUtils.equals(fallback.text, comic.title)) fallback.text = comic.title
+            fallback.visibility = if (comic?.textFallback == true) View.VISIBLE else View.INVISIBLE
             val color = if (comic?.textFallback == true) NovelCoverPalette.color(comic.id) else 0xFF252933.toInt()
             if (backgroundColor != color) {
                 backgroundColor = color
@@ -110,6 +124,7 @@ internal open class PosterGridAdapter<T : Any>(
                         return false
                     }
                     override fun onResourceReady(resource: Drawable, model: Any, target: Target<Drawable>?, dataSource: DataSource, isFirstResource: Boolean): Boolean {
+                        if (item == comic && comic.textFallback) fallback.visibility = View.INVISIBLE
                         if (BuildConfig.DEBUG) Log.d("ACGTVPerf", "cover queue_ms=$queueMs load_ms=${SystemClock.elapsedRealtime() - started} source=$dataSource")
                         return false
                     }
@@ -118,6 +133,8 @@ internal open class PosterGridAdapter<T : Any>(
         }
 
         fun focus(focused: Boolean, animate: Boolean) {
+            val scale = if (focused) 1.05f else 1f
+            if (showingFocus == focused && (animate || poster.scaleX == scale && poster.scaleY == scale)) return
             if (showingFocus != focused) {
                 showingFocus = focused
                 poster.foreground = if (focused) focusRing else null
@@ -125,7 +142,6 @@ internal open class PosterGridAdapter<T : Any>(
                 title.ellipsize = if (focused) TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
                 title.isSelected = focused
             }
-            val scale = if (focused) 1.05f else 1f
             poster.animate().cancel()
             if (animate) poster.animate().scaleX(scale).scaleY(scale).setInterpolator(focusInterpolator).setDuration(170).start()
             else { poster.scaleX = scale; poster.scaleY = scale }
@@ -133,13 +149,13 @@ internal open class PosterGridAdapter<T : Any>(
         }
 
         fun recycle() {
-            Glide.with(cover.context.applicationContext).clear(cover)
+            if (item != null) Glide.with(cover.context.applicationContext).clear(cover)
             item = null; coverPending = false
             focus(false, false)
         }
     }
 
-    inner class Holder(row: ConstraintLayout, val cards: List<Card>) : RecyclerView.ViewHolder(row) {
+    inner class Holder(row: FrameLayout, val cards: List<Card>) : RecyclerView.ViewHolder(row) {
         fun loadPendingCover(): Boolean {
             val focused = cards.firstOrNull { it.root.hasFocus() }
             if (focused?.loadPendingCover() == true) return true
@@ -149,7 +165,9 @@ internal open class PosterGridAdapter<T : Any>(
 
     private fun makeCard(parent: ViewGroup): Card {
         val context = parent.context
-        val root = ConstraintLayout(context).apply {
+        val root = object : FrameLayout(context) {
+            override fun onInterceptTouchEvent(event: MotionEvent) = true
+        }.apply {
             isFocusable = true; isFocusableInTouchMode = false; isClickable = true
             disableDefaultFocusHighlight(); clipChildren = false; clipToPadding = false
         }
@@ -161,7 +179,7 @@ internal open class PosterGridAdapter<T : Any>(
                 view.pivotX = (right - left) / 2f; view.pivotY = (bottom - top).toFloat()
             }
         }
-        val cover = ImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
+        val cover = PosterImageView(context).apply { scaleType = ImageView.ScaleType.CENTER_CROP; importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO }
         val fallback = TextView(context).apply {
             setSingleLine(); ellipsize = TextUtils.TruncateAt.END
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 22f); setTextColor(0xFFD1D3D9.toInt())
@@ -169,7 +187,7 @@ internal open class PosterGridAdapter<T : Any>(
         }
         poster.addView(fallback, FrameLayout.LayoutParams(-1, -1))
         poster.addView(cover, FrameLayout.LayoutParams(-1, -1))
-        root.addView(poster, ConstraintLayout.LayoutParams(-1, pt(POSTER_HEIGHT)).apply { topToTop = ConstraintLayout.LayoutParams.PARENT_ID })
+        root.addView(poster, FrameLayout.LayoutParams(-1, pt(POSTER_HEIGHT)))
         val title = TextView(context).apply {
             setSingleLine(true); ellipsize = TextUtils.TruncateAt.END; marqueeRepeatLimit = -1
             setFadingEdgeLength(0)
@@ -177,22 +195,21 @@ internal open class PosterGridAdapter<T : Any>(
             typeface = titleTypeface; setTextColor(0xFFD1D3D9.toInt())
             setTextSize(TypedValue.COMPLEX_UNIT_PT, 20f); gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(title, ConstraintLayout.LayoutParams(-1, pt(28)).apply { topToBottom = poster.id; topMargin = pt(5) })
+        root.addView(title, FrameLayout.LayoutParams(-1, pt(28)).apply { topMargin = pt(POSTER_HEIGHT + 5) })
         return Card(root, poster, cover, title, fallback).also { card ->
             root.setOnFocusChangeListener { _, focused -> if (!suppressFocus()) card.focus(focused, animateFocus()) }
         }
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
-        val row = ConstraintLayout(parent.context).apply {
+        val row = FrameLayout(parent.context).apply {
             layoutParams = RecyclerView.LayoutParams(-1, pt(ROW_TOP_INSET + CARD_HEIGHT))
             clipChildren = false; clipToPadding = false
             descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         }
         val cards = (0 until COMIC_COLUMNS).map { column ->
             val card = if (preparedCards.isEmpty()) makeCard(parent) else preparedCards.removeFirst()
-            row.addView(card.root, ConstraintLayout.LayoutParams(pt(CARD_WIDTH), pt(CARD_HEIGHT)).apply {
-                startToStart = ConstraintLayout.LayoutParams.PARENT_ID; topToTop = ConstraintLayout.LayoutParams.PARENT_ID
+            row.addView(card.root, FrameLayout.LayoutParams(pt(CARD_WIDTH), pt(CARD_HEIGHT), Gravity.TOP or Gravity.START).apply {
                 marginStart = pt(column * (CARD_WIDTH + CARD_GAP)); topMargin = pt(ROW_TOP_INSET)
             })
             card
@@ -201,13 +218,20 @@ internal open class PosterGridAdapter<T : Any>(
         cards.forEachIndexed { column, card ->
             val focusListener = card.root.onFocusChangeListener
             card.root.setOnFocusChangeListener { view, focused ->
+                if (!focused && boundaryIndex == current(holder, column)?.first) { boundaryIndex = null; card.focus(false, false) }
                 focusListener?.onFocusChange(view, focused)
                 if (focused) current(holder, column)?.let { onFocused(it.first) }
             }
             card.root.setOnClickListener { current(holder, column)?.let { (index, comic) -> onClick(index, comic) } }
             card.root.setOnKeyListener { _, code, event ->
                 if (event.action != KeyEvent.ACTION_DOWN) false
-                else current(holder, column)?.let { (index, _) -> onBoundary(index, code) } ?: false
+                else current(holder, column)?.let { (index, _) ->
+                    boundaryIndex = null
+                    val blocked = GridBoundaryPolicy.blocked(index, latest.size, COMIC_COLUMNS, code)
+                    val handled = onBoundary(index, code)
+                    if (blocked && card.root.hasFocus()) { boundaryIndex = index; card.focus(true, false) }
+                    handled
+                } ?: false
             }
         }
         return holder
@@ -238,12 +262,14 @@ internal open class PosterGridAdapter<T : Any>(
     fun setFocusedVisual(list: RecyclerView, focused: Boolean, animate: Boolean) {
         val view = list.findFocus() ?: return
         val holder = list.findContainingViewHolder(view) as? PosterGridAdapter<T>.Holder ?: return
-        holder.cards.firstOrNull { it.root.hasFocus() }?.focus(focused, animate)
+        holder.cards.firstOrNull { it.root.hasFocus() }?.focus(focused || boundaryIndex != null && boundaryIndex == focusedIndex(list), animate)
     }
 
     fun clearFocusVisuals(list: RecyclerView) {
         for (index in 0 until list.childCount) {
-            (list.getChildViewHolder(list.getChildAt(index)) as? PosterGridAdapter<T>.Holder)?.cards?.forEach { it.focus(false, false) }
+            (list.getChildViewHolder(list.getChildAt(index)) as? PosterGridAdapter<T>.Holder)?.cards?.forEach {
+                it.focus(it.root.hasFocus() && boundaryIndex != null && boundaryIndex == focusedIndex(list), false)
+            }
         }
     }
 
@@ -275,5 +301,5 @@ internal open class PosterGridAdapter<T : Any>(
             (list.getChildViewHolder(list.getChildAt(index)) as? PosterGridAdapter<T>.Holder)?.cards?.forEach { it.recycle() }
         }
     }
-    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) { preparedCards.clear(); super.onDetachedFromRecyclerView(recyclerView) }
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) { boundaryIndex = null; preparedCards.clear(); super.onDetachedFromRecyclerView(recyclerView) }
 }
