@@ -7,6 +7,7 @@ import android.view.KeyEvent
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.lifecycleScope
 import kotlin.math.roundToInt
 
 interface TvPage {
@@ -29,4 +30,7 @@ open class TvActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         WindowCompat.getInsetsController(window, window.decorView).hide(WindowInsetsCompat.Type.systemBars())
     }
+    override fun onStart() { super.onStart(); AppUpdater.onStart(this, lifecycleScope) }
+    override fun onStop() { AppUpdater.onStop(this); super.onStop() }
+    override fun onDestroy() { AppUpdater.onDestroy(this); super.onDestroy() }
 }

@@ -190,5 +190,4 @@ class ComicCatalogFragment : ContentFragment() {
     override val recentCatalog get() = requireArguments().getBoolean("recent")
 }
 
-class SettingsFragment : ContentFragment() { override val pageSection = MainSection.SETTINGS }
 class ComicDetailFragment : ContentFragment() { override val detailHost = true }

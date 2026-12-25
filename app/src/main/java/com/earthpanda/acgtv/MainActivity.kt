@@ -176,9 +176,8 @@ class MainActivity : TvActivity() {
         }
         val brand = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         brand.addView(ImageView(this).apply {
-            setImageResource(R.drawable.nav_book); setColorFilter(0xFF27324E.toInt())
-            background = NovelUi(this@MainActivity).shape(0xFFC2D0FF.toInt(), 12)
-            setPadding(pt(8), pt(8), pt(8), pt(8)); importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            setImageResource(R.drawable.app_icon)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
         }, LinearLayout.LayoutParams(pt(40), pt(40)))
         brand.addView(text("ACGTV", 30f).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -1, 1f).apply { marginStart = pt(12) })
         sidebar.addView(brand, LinearLayout.LayoutParams(-1, pt(60)))
