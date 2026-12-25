@@ -72,8 +72,20 @@ class MainActivity : TvActivity() {
         super.onSaveInstanceState(outState)
     }
 
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
-        (currentPage?.handleKeyEvent(event) == true) || super.dispatchKeyEvent(event)
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val focusedPage = menu.entries.firstOrNull { it.value.hasFocus() }?.key
+        if (focusedPage != null && event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    val index = (focusedPage.ordinal + if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP) -1 else 1).coerceIn(Page.entries.indices)
+                    menu[Page.entries[index]]?.requestFocus(); return true
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> return true
+                KeyEvent.KEYCODE_DPAD_RIGHT -> { selectPage(focusedPage); currentPage?.focusContent(); return true }
+            }
+        }
+        return (currentPage?.handleKeyEvent(event) == true) || super.dispatchKeyEvent(event)
+    }
 
     override fun onPostResume() {
         super.onPostResume()
@@ -167,12 +179,6 @@ class MainActivity : TvActivity() {
                 updateMenu()
             }
             row.setOnClickListener { selectPage(page) }
-            row.setOnKeyListener { _, code, event ->
-                if (event.action == KeyEvent.ACTION_DOWN && code == KeyEvent.KEYCODE_DPAD_RIGHT) {
-                    selectPage(page)
-                    currentPage?.focusContent(); true
-                } else false
-            }
             sidebar.addView(row, LinearLayout.LayoutParams(-1, pt(58)).apply { bottomMargin = pt(10) })
             menu[page] = row
         }

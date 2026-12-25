@@ -2,6 +2,7 @@ package com.earthpanda.acgtv
 
 import android.text.TextUtils
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.FrameLayout
@@ -14,9 +15,11 @@ internal class NovelCatalogAdapter(
     private val ui: NovelUi, private val open: (Int, NovelBook) -> Unit, focused: (Int) -> Unit,
     move: (Int, Int) -> Boolean, suppress: () -> Boolean, animate: () -> Boolean,
     private val schedule: () -> Unit, retry: () -> Unit,
+    private val featureFocused: () -> Unit, private val featureMove: (Int) -> Boolean,
 ) {
     private var state = NovelCatalog(NovelQuery())
     val books get() = state.books
+    val hasFeature get() = !state.query.shelf && books.isNotEmpty()
     val posters = PosterGridAdapter(ui::pt, open, move, animate, suppress, schedule, focused, { 1 })
     private val footer = CatalogFooterAdapter(ui::pt, retry)
     private class Header(val root: LinearLayout, val title: TextView, val info: TextView,
@@ -39,7 +42,9 @@ internal class NovelCatalogAdapter(
                 buttonFocus?.onFocusChange(view, focused)
                 title.ellipsize = if (focused) TextUtils.TruncateAt.MARQUEE else TextUtils.TruncateAt.END
                 title.isSelected = focused
+                if (focused) featureFocused()
             }
+            button.setOnKeyListener { _, code, event -> event.action == KeyEvent.ACTION_DOWN && featureMove(code) }
             copy.addView(button, LinearLayout.LayoutParams(-2, ui.pt(49)).apply { topMargin = ui.pt(15) })
             hero.addView(copy, FrameLayout.LayoutParams(-1, -1))
             val covers = (0..2).map { index -> NovelCover(ui.context, ui, rotated = true).also { cover ->
@@ -83,6 +88,8 @@ internal class NovelCatalogAdapter(
         else committed()
     }
     fun focus(list: RecyclerView, index: Int) = posters.focusCard(list, index)
+    fun featureHasFocus(list: RecyclerView) = (list.findViewHolderForAdapterPosition(0) as? Header)?.button?.hasFocus() == true
+    fun focusFeature(list: RecyclerView) = hasFeature && (list.findViewHolderForAdapterPosition(0) as? Header)?.button?.requestFocus() == true
     fun refreshFocus(list: RecyclerView?, suppressed: Boolean) {
         list ?: return
         if (suppressed) posters.clearFocusVisuals(list) else posters.setFocusedVisual(list, true, false)

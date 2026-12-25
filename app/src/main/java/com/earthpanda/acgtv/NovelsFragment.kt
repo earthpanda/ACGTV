@@ -43,6 +43,7 @@ open class NovelsFragment : Fragment(), TvPage {
     private var displayed: NovelQuery? = null
     private val positions = mutableMapOf<NovelQuery, Pair<Parcelable?, Int>>()
     private val contentFocusQueries = mutableSetOf<NovelQuery>()
+    private val featureFocusQueries = mutableSetOf<NovelQuery>()
     private val pagination = PaginationTrigger()
     private var forwardNavigation = false
     private var types: RecyclerView? = null
@@ -65,6 +66,7 @@ open class NovelsFragment : Fragment(), TvPage {
     private var intendedIndex: Int? = null
     private var preferredColumn = 0
     private var pendingFocus = false
+    private var pendingFeatureFocus = false
     private var restoredQuery: NovelQuery? = null
     private var options: LinearLayout? = null
     private val covers = Runnable { loadCoverStep() }
@@ -92,12 +94,14 @@ open class NovelsFragment : Fragment(), TvPage {
             false, savedInstanceState?.getString("keyword").orEmpty(), shelf = shelfRoot,
             category = savedInstanceState?.getString("category") ?: novelSource.categories.first().id)
         if (savedInstanceState?.getBoolean("contentFocused") == true) contentFocusQueries.add(desired)
+        if (savedInstanceState?.getBoolean("featureFocused") == true) featureFocusQueries.add(desired)
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("novel-source", desired.source.name); outState.putBoolean("recent", desired.recent)
         outState.putString("keyword", desired.keyword); super.onSaveInstanceState(outState)
         outState.putString("category", desired.category)
         outState.putBoolean("contentFocused", desired in contentFocusQueries)
+        outState.putBoolean("featureFocused", desired in featureFocusQueries)
     }
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
         val viewStarted = android.os.SystemClock.elapsedRealtime()
@@ -149,9 +153,11 @@ open class NovelsFragment : Fragment(), TvPage {
             startActivity(Intent(requireContext(), NovelDetailActivity::class.java).putNovel(book))
         }, { index ->
             focusedIndex = index
-            displayed?.let { contentFocusQueries.add(it); positions[it] = list.layoutManager?.onSaveInstanceState() to index }
+            displayed?.let { contentFocusQueries.add(it); featureFocusQueries.remove(it); positions[it] = list.layoutManager?.onSaveInstanceState() to index }
             if (forwardNavigation && index >= (adapter?.books?.size ?: 0) - 12) scheduleMore()
-        }, ::moveFrom, { navigation.suppressFocusVisuals }, { navigation.animateFocus }, ::scheduleCovers) { model.retry() }
+        }, ::moveFrom, { navigation.suppressFocusVisuals }, { navigation.animateFocus }, ::scheduleCovers, { model.retry() }, {
+            displayed?.let { contentFocusQueries.add(it); featureFocusQueries.add(it) }
+        }, ::moveFromFeature)
         list.adapter = adapter?.recyclerAdapter
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) { if (newState == RecyclerView.SCROLL_STATE_IDLE) { scheduleCovers(); list.post(prewarm) } }
@@ -181,7 +187,7 @@ open class NovelsFragment : Fragment(), TvPage {
     }
     private fun select(query: NovelQuery, immediate: Boolean = false) {
         if (desired == query && displayed == query && loader?.isPending != true) return
-        savePosition(); desired = query; focusVersion++; pendingFocus = false; releaseNavigation()
+        savePosition(); desired = query; focusVersion++; pendingFocus = false; pendingFeatureFocus = false; releaseNavigation()
         updateTabs(); loader?.select(query); if (immediate) loader?.flush()
     }
     private fun show(query: NovelQuery) { desired = query; if (query.shelf) viewLifecycleOwner.lifecycleScope.launch { model.shelf(query, NovelStore(requireContext()).favorites()) } else model.select(query); if (active) render(model.state.value); updateTabs() }
@@ -189,7 +195,8 @@ open class NovelsFragment : Fragment(), TvPage {
         val list = grid ?: return
         val changed = displayed != value.query
         val previousBooks = adapter?.books.orEmpty()
-        val focusKey = if (!changed && list.hasFocus()) previousBooks.getOrNull(focusedIndex)?.key else null
+        val featureHadFocus = !changed && adapter?.featureHasFocus(list) == true
+        val focusKey = if (!changed && list.hasFocus() && !featureHadFocus) previousBooks.getOrNull(focusedIndex)?.key else null
         val navigationVersion = focusVersion
         if (changed) { displayed = value.query; restoredQuery = null; focusedIndex = positions[value.query]?.second ?: 0; preferredColumn = focusedIndex % COMIC_COLUMNS; pagination.cancel() }
         title?.text = if (value.query.shelf) "我的书架" else if (value.query.keyword.isBlank()) novelSource.label else "搜索 · ${value.query.keyword}"
@@ -199,7 +206,11 @@ open class NovelsFragment : Fragment(), TvPage {
         adapter?.submit(value) {
             if (displayed != value.query || grid !== list) return@submit
             if (restoredQuery != value.query && value.books.isNotEmpty()) { positions[value.query]?.first?.let { list.layoutManager?.onRestoreInstanceState(it) }; restoredQuery = value.query }
-            if (pendingFocus && value.books.isNotEmpty()) { pendingFocus = false; moveTo(focusedIndex.coerceIn(value.books.indices), false) }
+            if (pendingFocus && value.books.isNotEmpty()) {
+                val feature = pendingFeatureFocus; pendingFocus = false; pendingFeatureFocus = false
+                if (!feature || !focusFeature()) moveTo(focusedIndex.coerceIn(value.books.indices), false)
+            }
+            if (featureHadFocus && navigationVersion == focusVersion && active && isResumed && adapter?.featureHasFocus(list) != true) focusFeature()
             if (focusKey != null && navigationVersion == focusVersion && active && isResumed && !navigation.isHeld) {
                 val refreshedIndex = value.books.indexOfFirst { it.key == focusKey }
                 if (refreshedIndex >= 0 && adapter?.posters?.focusedIndex(list) != refreshedIndex) {
@@ -221,11 +232,44 @@ open class NovelsFragment : Fragment(), TvPage {
         typeAdapter?.selected = desired.category
         types?.let { typeAdapter?.refresh(it) }
     }
-    private fun focusSelectedType() {
+    private fun focusSelectedType(preservePending: Boolean = false) {
         val list = types ?: return
+        if (!preservePending) { pendingFocus = false; pendingFeatureFocus = false }
+        val version = ++focusVersion
+        releaseNavigation(); grid?.stopScroll(); list.stopScroll()
         val index = novelSource.categories.indexOfFirst { it.id == desired.category }.coerceAtLeast(0)
         list.scrollToPosition(index)
-        list.post { list.findViewHolderForAdapterPosition(index)?.itemView?.requestFocus() }
+        list.post { if (version == focusVersion && active && isResumed) list.findViewHolderForAdapterPosition(index)?.itemView?.requestFocus() }
+    }
+    private fun moveFromFeature(key: Int): Boolean = when (key) {
+        KeyEvent.KEYCODE_DPAD_UP -> { focusSelectedType(); true }
+        KeyEvent.KEYCODE_DPAD_DOWN -> {
+            adapter?.books?.takeIf { it.isNotEmpty() }?.let { moveTo(preferredColumn.coerceAtMost(it.lastIndex), false) }; true
+        }
+        KeyEvent.KEYCODE_DPAD_LEFT -> {
+            focusVersion++; pendingFocus = false; pendingFeatureFocus = false; releaseNavigation(); grid?.stopScroll()
+            (activity as? MainActivity)?.focusSidebar(); true
+        }
+        KeyEvent.KEYCODE_DPAD_RIGHT -> { focusVersion++; releaseNavigation(); grid?.stopScroll(); true }
+        else -> false
+    }
+    private fun focusFeature(): Boolean {
+        val list = grid ?: return false
+        if (adapter?.hasFeature != true) return false
+        val version = ++focusVersion
+        releaseNavigation(); pagination.cancel(); list.stopScroll()
+        fun position(remaining: Int) {
+            if (version != focusVersion || !active || !isResumed) return
+            if (list.isComputingLayout || list.isLayoutRequested || list.hasPendingAdapterUpdates()) {
+                if (remaining > 0) list.postOnAnimation { position(remaining - 1) }
+                return
+            }
+            list.setSelectedPosition(0, object : ViewHolderTask {
+                override fun run(holder: RecyclerView.ViewHolder) { if (version == focusVersion && active) adapter?.focusFeature(list) }
+            })
+        }
+        position(12)
+        return true
     }
     private fun savePosition() { displayed?.let { query -> grid?.let { list -> positions[query] = list.layoutManager?.onSaveInstanceState() to focusedIndex } } }
     private fun moveFrom(index: Int, key: Int): Boolean {
@@ -239,7 +283,7 @@ open class NovelsFragment : Fragment(), TvPage {
             }
             KeyEvent.KEYCODE_DPAD_RIGHT -> { if (current % COMIC_COLUMNS < COMIC_COLUMNS - 1 && current + 1 < count) { preferredColumn = current % COMIC_COLUMNS + 1; moveTo(current + 1) } }
             KeyEvent.KEYCODE_DPAD_UP -> {
-                if (current / COMIC_COLUMNS == 0) { focusSelectedType(); return true }
+                if (current / COMIC_COLUMNS == 0) { preferredColumn = current % COMIC_COLUMNS; if (!focusFeature()) focusSelectedType(); return true }
                 moveTo(((current / COMIC_COLUMNS - 1) * COMIC_COLUMNS + preferredColumn).coerceAtMost(count - 1))
             }
             KeyEvent.KEYCODE_DPAD_DOWN -> {
@@ -270,9 +314,13 @@ open class NovelsFragment : Fragment(), TvPage {
     }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
+            pendingFocus = false; pendingFeatureFocus = false
             if (grid?.hasFocus() != true) focusVersion++
             forwardNavigation = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
             if (grid?.hasFocus() == true) {
+                if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && intendedIndex != null && adapter?.featureHasFocus(grid!!) == true) {
+                    focusFeature(); return true
+                }
                 if (navigation.isReversing(event)) {
                     focusVersion++
                     grid?.stopScroll(); intendedIndex = null
@@ -304,16 +352,17 @@ open class NovelsFragment : Fragment(), TvPage {
         val fromTypes = types?.hasFocus() == true
         loader?.flush()
         if (!fromTypes && desired !in contentFocusQueries) { pendingFocus = false; focusSelectedType(); return }
-        if (adapter?.books?.isNotEmpty() == true) moveTo(focusedIndex, false)
-        else { pendingFocus = true; focusSelectedType() }
+        val feature = fromTypes || desired in featureFocusQueries
+        if (adapter?.books?.isNotEmpty() == true) { if (!feature || !focusFeature()) moveTo(focusedIndex, false) }
+        else { pendingFocus = true; pendingFeatureFocus = feature; focusSelectedType(preservePending = true) }
     }
     override fun setPageActive(active: Boolean) {
         this.active = active
-        if (!active) { pagination.cancel(); savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); grid?.stopScroll() }
+        if (!active) { pendingFocus = false; pendingFeatureFocus = false; pagination.cancel(); savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); grid?.stopScroll() }
         else if (view != null) { show(desired); scheduleCovers(); grid?.post(prewarm) }
     }
     override fun onResume() { super.onResume(); if (active) { show(desired); scheduleCovers(); grid?.post(prewarm) } }
-    override fun onPause() { pagination.cancel(); savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); super.onPause() }
+    override fun onPause() { pendingFocus = false; pendingFeatureFocus = false; pagination.cancel(); savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); super.onPause() }
     override fun handleBack(): Boolean = if ((!shelfRoot && desired.shelf) || desired.keyword.isNotBlank()) { select(desired.copy(keyword = "", shelf = false), true); true } else false
     override fun onDestroyView() {
         savePosition(); view?.viewTreeObserver?.removeOnGlobalFocusChangeListener(focusObserver)

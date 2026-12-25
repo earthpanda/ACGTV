@@ -17,6 +17,7 @@ import androidx.leanback.widget.VerticalGridView
 import androidx.core.view.doOnNextLayout
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
+import androidx.recyclerview.widget.DiffUtil
 import androidx.recyclerview.widget.LinearLayoutManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -51,6 +52,7 @@ class NovelDetailActivity : TvActivity() {
     private var loading: Job? = null
     private var refreshTimer: Job? = null
     private var volumeIndex = 0
+    private var boundVolumeIndex = -1
     private var chapterIndex = 0
     private var preferredColumn = 0
     private var targetIndex: Int? = null
@@ -149,16 +151,21 @@ class NovelDetailActivity : TvActivity() {
             try {
                 NovelRepository(applicationContext).detailUpdates(book).collect { value ->
                     if (value == detail) return@collect
+                    val previous = detail
+                    val directoryChanged = previous?.volumes != value.volumes
+                    val tabsChanged = previous?.volumes?.map { it.title } != value.volumes.map { it.title }
                     // Let a held direction settle before replacing chapter rows.
-                    while (detail != null && navigation.isHeld) delay(50)
+                    while (directoryChanged && detail != null && navigation.isHeld) delay(50)
+                    if (directoryChanged) volumeLoader?.flush()
                     val selected = rows.items.getOrNull(chapterIndex)?.url
                     val previousVolume = detail?.volumes?.getOrNull(volumeIndex)?.title
                     val restoreVolumeFocus = volume.hasFocus()
+                    val coverChanged = book.key != value.book.key || book.cover != value.book.cover || book.title != value.book.title
                     detail = value; book = value.book
                     if (freshDirectory) {
                         volumeIndex = ChapterDirectoryPolicy.latestVolume(value.volumes)
                         chapterIndex = 0; reversed = true; freshDirectory = false
-                    } else if (selected != null) {
+                    } else if (directoryChanged && selected != null) {
                         val matching = value.volumes.indexOfFirst { volume -> volume.chapters.any { it.url == selected } }
                         volumeIndex = matching.takeIf { it >= 0 }
                             ?: value.volumes.indexOfFirst { it.title == previousVolume }.coerceAtLeast(0)
@@ -166,10 +173,22 @@ class NovelDetailActivity : TvActivity() {
                         chapterIndex = (if (reversed) ChapterDirectoryPolicy.newestFirst(chapters) else chapters)
                             .indexOfFirst { it.url == selected }.coerceAtLeast(0)
                     }
-                    title.text = book.title; author.text = book.author; intro.text = book.intro
-                    tags.text = book.tags.joinToString("  ·  "); cover.bind(book); cover.post(coverTask)
-                    refreshProgress(rebuildTabs = true)
-                    if (restoreVolumeFocus) focusVolume()
+                    var labelsChanged = 0
+                    fun bindLabel(view: TextView, text: String) {
+                        if (!TextUtils.equals(view.text, text)) { view.text = text; labelsChanged++ }
+                    }
+                    bindLabel(title, book.title); bindLabel(author, book.author); bindLabel(intro, book.intro)
+                    bindLabel(tags, book.tags.joinToString("  ·  "))
+                    if (coverChanged) { cover.bind(book); cover.post(coverTask) }
+                    if (directoryChanged) {
+                        if (tabsChanged || volumeAdapter == null) bindVolumeTabs()
+                        bindVolume()
+                        directoryControls.visibility = View.VISIBLE
+                        spinner.visibility = View.GONE; status.visibility = View.GONE
+                        if (tabsChanged && restoreVolumeFocus) focusVolume()
+                        refreshProgress()
+                    }
+                    if (BuildConfig.DEBUG) android.util.Log.d("ACGTVNovel", "detail_bind labels=$labelsChanged cover=$coverChanged volume_tabs=$tabsChanged directory=$directoryChanged")
                 }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { spinner.visibility = View.GONE; status.visibility = View.VISIBLE; status.text = "${e.message ?: "加载失败"} · 按确定重试"; status.isFocusable = true }
@@ -179,31 +198,41 @@ class NovelDetailActivity : TvActivity() {
         val value = detail ?: return
         volumeIndex = volumeIndex.coerceIn(value.volumes.indices)
         val current = value.volumes[volumeIndex]
-        order.text = if (reversed) "倒序" else "正序"
-        volumeAdapter?.selected = volumeIndex.toString(); volumeAdapter?.refresh(volume)
-        count.text = "目录与分卷  ·  ${value.volumes.size} 卷 ${value.chapters.size} 章"
-        rows.submit(if (reversed) ChapterDirectoryPolicy.newestFirst(current.chapters) else current.chapters)
+        val direction = if (reversed) "倒序" else "正序"
+        if (!TextUtils.equals(order.text, direction)) order.text = direction
+        if (volumeAdapter?.selected != volumeIndex.toString()) { volumeAdapter?.selected = volumeIndex.toString(); volumeAdapter?.refresh(volume) }
+        val description = "目录与分卷  ·  ${value.volumes.size} 卷 ${value.chapters.size} 章"
+        if (!TextUtils.equals(count.text, description)) count.text = description
+        val chapters = if (reversed) ChapterDirectoryPolicy.newestFirst(current.chapters) else current.chapters
+        val volumeChanged = boundVolumeIndex != volumeIndex
+        val changed = volumeChanged || rows.items != chapters
+        val focused = rows.focusedIndex(grid)
+        val focusedChapter = focused?.let { rows.items.getOrNull(it)?.url }
+        boundVolumeIndex = volumeIndex
+        rows.submit(chapters)
         chapterIndex = chapterIndex.coerceIn(0, (rows.items.size - 1).coerceAtLeast(0)); preferredColumn = chapterIndex % 4
+        if (!changed) return
         val restoreFocus = grid.hasFocus()
+        if (!volumeChanged && restoreFocus && focused == chapterIndex && focusedChapter == chapters.getOrNull(chapterIndex)?.url) return
+        if (!volumeChanged && !restoreFocus && grid.selectedPosition == chapterIndex / 4) return
         focusVersion++; targetIndex = null; grid.stopScroll()
         if (restoreFocus) focusChapter(chapterIndex, smooth = false)
         else grid.setSelectedPosition(chapterIndex / 4)
     }
-    private suspend fun refreshProgress(rebuildTabs: Boolean = false) {
+    private suspend fun refreshProgress() {
         val detail = detail ?: return; val request = ++progressRequest
         val progress = store.progress(book)
         if (request != progressRequest) return
         val chapter = detail.chapters.firstOrNull { it.url == progress?.first }
-        read.text = if (chapter == null) "开始阅读" else "继续阅读"
+        val label = if (chapter == null) "开始阅读" else "继续阅读"
+        if (!TextUtils.equals(read.text, label)) read.text = label
         read.setOnClickListener { open(chapter ?: detail.chapters.first()) }
-        if (rebuildTabs) { bindVolumeTabs(); bindVolume(); volume.scrollToPosition(volumeIndex) }
-        directoryControls.visibility = View.VISIBLE
-        spinner.visibility = View.GONE; status.visibility = View.GONE
     }
     private suspend fun refreshFavorite() {
         val request = ++favoriteRequest
         val selected = store.isFavorite(book)
-        if (request == favoriteRequest) favorite.text = if (selected) "已加入书架" else "加入书架"
+        val label = if (selected) "已加入书架" else "加入书架"
+        if (request == favoriteRequest && !TextUtils.equals(favorite.text, label)) favorite.text = label
     }
     private fun open(chapter: NovelChapter) {
         if (chapter.restricted) { AlertDialog.Builder(this).setTitle("章节受限").setMessage("本章节需要登录或付费，请前往原站查看权限。").setPositiveButton("返回目录", null).show(); return }
@@ -339,7 +368,18 @@ internal class NovelChapterRows(
     private var lastDirection = KeyEvent.KEYCODE_UNKNOWN
     var items: List<NovelChapter> = emptyList(); private set
     inner class Holder(val row: LinearLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
-    fun submit(value: List<NovelChapter>) { lastDirection = KeyEvent.KEYCODE_UNKNOWN; items = value; notifyDataSetChanged() }
+    fun submit(value: List<NovelChapter>) {
+        if (items == value) return
+        val previous = items
+        val changes = DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = (previous.size + 3) / 4
+            override fun getNewListSize() = (value.size + 3) / 4
+            override fun areItemsTheSame(oldItemPosition: Int, newItemPosition: Int) = oldItemPosition == newItemPosition
+            override fun areContentsTheSame(oldItemPosition: Int, newItemPosition: Int) =
+                (0..3).all { previous.getOrNull(oldItemPosition * 4 + it) == value.getOrNull(newItemPosition * 4 + it) }
+        }, false)
+        lastDirection = KeyEvent.KEYCODE_UNKNOWN; items = value; changes.dispatchUpdatesTo(this)
+    }
     override fun getItemCount() = (items.size + 3) / 4
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val row = LinearLayout(ui.context).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = RecyclerView.LayoutParams(-1, ui.pt(83)); setPadding(0, ui.pt(5), 0, ui.pt(11)) }
@@ -369,12 +409,22 @@ internal class NovelChapterRows(
         if (button.currentTextColor != color) button.setTextColor(color)
     }
     override fun onBindViewHolder(holder: Holder, position: Int) {
+        if (BuildConfig.DEBUG) android.util.Log.d("ACGTVNovel", "chapter_row_bind row=$position")
         holder.buttons.forEachIndexed { col, button ->
             val chapter = items.getOrNull(position * 4 + col)
-            button.visibility = if (chapter == null) View.INVISIBLE else View.VISIBLE
-            button.text = chapter?.let { (if (it.restricted) "🔒  " else "") + it.title }.orEmpty(); style(button, chapter, position * 4 + col)
+            val visibility = if (chapter == null) View.INVISIBLE else View.VISIBLE
+            if (button.visibility != visibility) button.visibility = visibility
+            val text = chapter?.let { (if (it.restricted) "🔒  " else "") + it.title }.orEmpty()
+            if (!TextUtils.equals(button.text, text)) button.text = text
+            style(button, chapter, position * 4 + col)
         }
     }
     fun focus(list: RecyclerView, index: Int) = (list.findViewHolderForAdapterPosition(index / 4) as? Holder)?.buttons?.getOrNull(index % 4)?.requestFocus() == true
+    fun focusedIndex(list: RecyclerView): Int? {
+        val focused = list.findFocus() ?: return null
+        val holder = list.findContainingViewHolder(focused) as? Holder ?: return null
+        val column = holder.buttons.indexOfFirst { it.hasFocus() }
+        return (holder.bindingAdapterPosition * 4 + column).takeIf { column >= 0 && holder.bindingAdapterPosition >= 0 }
+    }
     fun refresh(list: RecyclerView) { for (i in 0 until list.childCount) (list.getChildViewHolder(list.getChildAt(i)) as? Holder)?.takeIf { it.bindingAdapterPosition >= 0 }?.let { holder -> holder.buttons.forEachIndexed { col, button -> val index = holder.bindingAdapterPosition * 4 + col; style(button, items.getOrNull(index), index) } } }
 }

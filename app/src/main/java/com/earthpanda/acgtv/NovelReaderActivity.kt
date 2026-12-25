@@ -123,7 +123,7 @@ class NovelReaderActivity : TvActivity() {
         article.addView(content, LinearLayout.LayoutParams(-1, 0, 1f)); root.addView(article, LinearLayout.LayoutParams(-1, 0, 1f))
         val footer = FrameLayout(this).apply { setPadding(pt(90), 0, pt(90), 0) }
         progress = ui.label("", 15f, ui.muted).apply { gravity = Gravity.CENTER }; footer.addView(progress, FrameLayout.LayoutParams(pt(600), -1, Gravity.CENTER))
-        val controls = ui.label("按左右键进行翻页\n按 MENU 键进行设置", 15f, ui.muted).apply {
+        val controls = ui.label("上/左键：上一页\n下/右键：下一页 · MENU 设置", 15f, ui.muted).apply {
             setSingleLine(false); maxLines = 2; gravity = Gravity.END or Gravity.CENTER_VERTICAL; setLineSpacing(pt(5).toFloat(), 1f)
         }
         footer.addView(controls, FrameLayout.LayoutParams(pt(300), -1, Gravity.END))
@@ -328,12 +328,11 @@ class NovelReaderActivity : TvActivity() {
         }
         if (::content.isInitialized && dialog?.isShowing != true && content.hasFocus() && event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> {
-                    if (event.repeatCount == 0 || SystemClock.uptimeMillis() - lastTurn > 180) { lastTurn = SystemClock.uptimeMillis(); turn(if (event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP)) -1 else 1) }; return true
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    if (event.repeatCount == 0 || SystemClock.uptimeMillis() - lastTurn > 180) { lastTurn = SystemClock.uptimeMillis(); turn(if (event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP)) -1 else 1) }; return true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (status.visibility == View.VISIBLE && status.isFocusable) status.performClick(); return true }
-                KeyEvent.KEYCODE_DPAD_UP -> return true
-                KeyEvent.KEYCODE_DPAD_DOWN -> { content.requestFocus(); return true }
             }
         }
         return super.dispatchKeyEvent(event)

@@ -94,7 +94,7 @@ class SearchFragment : Fragment(), TvPage {
             }
         }
         input = edit; searchRow.addView(edit, LinearLayout.LayoutParams(0, ui.pt(62), 1f))
-        val submit = ui.button("搜索", true) { submit() }.apply {
+        val submit = ui.button("搜索", primary = true, subtle = true) { submit() }.apply {
             setOnKeyListener { _, key, event -> if (event.action == KeyEvent.ACTION_DOWN && key == KeyEvent.KEYCODE_DPAD_DOWN) { focusMediaTab(); true } else false }
         }
         searchRow.addView(submit, LinearLayout.LayoutParams(ui.pt(130), ui.pt(62)).apply { marginStart = ui.pt(16) })
@@ -110,6 +110,7 @@ class SearchFragment : Fragment(), TvPage {
         header.addView(View(requireContext()).apply { setBackgroundColor(0xFF29303A.toInt()) }, LinearLayout.LayoutParams(-1, ui.pt(1).coerceAtLeast(1)))
         val filters = LinearLayout(requireContext()).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
         sourceFilters = filters
+        filters.addView(ui.label("搜索来源", 25f), LinearLayout.LayoutParams(0, -2, 1f))
         val sources = tabList().apply { background = ui.shape(0xFF1D222D.toInt(), 14) }
         sourceList = sources; filters.addView(sources, LinearLayout.LayoutParams(-2, ui.pt(61)))
         header.addView(filters, LinearLayout.LayoutParams(-1, ui.pt(76)).apply { topMargin = ui.pt(12) })
@@ -215,7 +216,7 @@ class SearchFragment : Fragment(), TvPage {
         spinner?.visibility = if (result.loading && !hasItems) View.VISIBLE else View.GONE
         empty?.visibility = if (hasItems || result.loading) View.GONE else View.VISIBLE
         message?.text = when { state.keyword.isBlank() -> "从一个好故事开始"; result.error != null -> "这个来源暂时搜索失败"; else -> "没有找到相关作品" }
-        hint?.text = when { state.keyword.isBlank() -> "输入书名或作者，选择漫画或小说。"; result.error != null -> error; state.hasSourceChoices -> "试试其他关键词，或切换另一个来源。"; else -> "试试其他关键词。" }
+        hint?.text = when { state.keyword.isBlank() -> "输入书名，选择漫画或小说。"; result.error != null -> error; state.hasSourceChoices -> "试试其他关键词，或切换另一个来源。"; else -> "试试其他关键词。" }
         retry?.visibility = if (result.error != null) View.VISIBLE else View.GONE
         retry?.text = if (result.retrySeconds > 0) "${result.retrySeconds} 秒后可重试" else "重试"
         retry?.isEnabled = result.retrySeconds == 0L
