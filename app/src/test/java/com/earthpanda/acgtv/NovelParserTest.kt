@@ -4,6 +4,13 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class NovelParserTest {
+    @Test fun filteredTitlesDoNotRemoveAnUpstreamNextPage() {
+        val html = """<div class="rank-book"><a class="book-name" href="/book/12.html">回复术士的重启人生</a></div>
+            <a href="?page=2">下一页</a>"""
+        val page = NovelParser.list(NovelSource.LINOVEL, html, "https://www.linovel.net/cat/-1.html", 1)
+        assertTrue(page.books.isEmpty())
+        assertEquals(2, page.next)
+    }
     @Test fun catalogIgnoresAdvertisementsAndKeepsRealPagination() {
         val html = """<div class="rank-book"><div class="book-cover"><img src="/cover.jpg"></div>
             <a class="book-name" href="/book/12.html">故事甲</a><div class="book-extra">作者甲 丨 昨天</div></div>

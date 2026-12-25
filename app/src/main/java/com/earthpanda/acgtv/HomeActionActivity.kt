@@ -14,6 +14,7 @@ class HomeActionActivity : Activity() {
                 val resume = action.startsWith("resume:")
                 val store = HomeFeedStore.get(this)
                 val work = store.find(action.substringAfter(':')) ?: return
+                if (ContentBlocklist.blocks(work.title)) return
                 val destination = if (work.media == "novel") {
                     if (resume) Intent(this, NovelReaderActivity::class.java).putNovel(work.novel())
                         .putExtra("resume-home", true)

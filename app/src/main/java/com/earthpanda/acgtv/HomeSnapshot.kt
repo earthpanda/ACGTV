@@ -14,7 +14,8 @@ internal object HomeSnapshot {
     private fun action(target: String, key: String) = JSONObject().put("activity", target).put("actionId", key)
     private fun focus() = JSONObject().put("scale", 1.015).put("ring", "#E8F4FF")
     private val shortcuts = listOf("search" to "搜索书名", "shelf" to "我的书架", "comic" to "漫画", "novel" to "轻小说")
-    fun build(context: Context, request: Bundle, edition: HomeEdition?, image: (HomeWork) -> String): JSONObject {
+    fun build(context: Context, request: Bundle, prepared: HomeEdition?, image: (HomeWork) -> String): JSONObject {
+        val edition = prepared?.copy(works = prepared.works.filterNot { ContentBlocklist.blocks(it.title) })?.takeIf { it.works.isNotEmpty() }
         val target = "${context.packageName}/.HomeActionActivity"
         val snapshot = JSONObject().put("protocolMajor", 1).put("snapshotId", edition?.let { "feed-${homeHash(it.presentationIdentity).take(20)}" } ?: "preparing")
             .put("title", "今晚，读点喜欢的。").put("privacy", if (edition?.resumeKeys?.isNotEmpty() == true) "personal" else "public")

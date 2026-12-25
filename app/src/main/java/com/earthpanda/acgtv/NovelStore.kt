@@ -12,7 +12,7 @@ internal fun novelBook(json: JSONObject) = NovelBook(json.getString("id"), json.
     json.optJSONArray("tags")?.let { array -> (0 until array.length()).map { array.getString(it) } }.orEmpty(), json.optString("intro"))
 internal fun Intent.putNovel(book: NovelBook): Intent = putExtra("novel", book.json().toString())
 internal fun Intent.novel(): NovelBook? = runCatching { novelBook(JSONObject(getStringExtra("novel") ?: return null)) }
-    .getOrNull()?.takeIf { it.source.enabled && it.id.all(Char::isDigit) && it.id.isNotEmpty() && it.title.isNotBlank() }
+    .getOrNull()?.takeIf { it.source.enabled && it.id.all(Char::isDigit) && it.id.isNotEmpty() && it.title.isNotBlank() && !ContentBlocklist.blocks(it.title) }
 
 internal class NovelStore(context: Context) {
     private val preferences = context.applicationContext.getSharedPreferences("novels", Context.MODE_PRIVATE)

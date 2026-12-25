@@ -77,7 +77,7 @@ internal class NovelLibraryModel(application: Application) : AndroidViewModel(ap
             val result = repository.list(query.source, query.recent, page, query.keyword, query.category)
             if (version != generation) return
             val books = (previous + result.books).distinctBy { it.key }
-            val next = result.next?.takeIf { it > page && (page == 1 || books.size > previous.size) }
+            val next = result.next?.takeIf { it > page && (page == 1 || books.size > previous.size || result.books.isEmpty()) }
             val value = NovelCatalog(query, books, next, ready = true)
             retryFirstPage = false; remember(value)
             if (page == 1 && cacheable(query)) database.saveNovelCatalog(query.source, query.category, query.recent, result)

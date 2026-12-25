@@ -145,7 +145,7 @@ open class ContentFragment : Fragment(), TvPage {
             val source = runCatching { Source.valueOf(args.getString("source").orEmpty()) }.getOrNull()
             val id = args.getString("id").orEmpty()
             val title = args.getString("title").orEmpty()
-            if (source !in listOf(Source.DOGE, Source.KUAIKAN) || id.isBlank() || title.isBlank()) {
+            if (source !in listOf(Source.DOGE, Source.KUAIKAN) || id.isBlank() || title.isBlank() || ContentBlocklist.blocks(title)) {
                 requireActivity().finish()
                 return
             }

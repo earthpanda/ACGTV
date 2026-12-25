@@ -83,4 +83,13 @@ class HomeFeedPolicyTest {
         assertTrue(keys.all { key -> comics.any { it.key == key } })
         assertEquals(2, HomeFeedPolicy.arrange(pool.take(2), emptySet(), 4, null, null).size)
     }
+    @Test fun blockedWorksCannotEnterRecommendationOrResumeSlots() {
+        val blocked = listOf(HomeCandidate("blocked-novel", "回复术士的重启人生", true),
+            HomeCandidate("blocked-comic", "我的英雄学院", false))
+        val candidates = blocked + pool
+        val chosen = HomeFeedPolicy.select(candidates, emptySet(), 1) +
+            HomeFeedPolicy.recommendations(candidates, emptySet(), 1) +
+            HomeFeedPolicy.arrange(candidates, emptySet(), 1, "blocked-novel", "blocked-comic")
+        assertTrue(chosen.none { key -> blocked.any { it.key == key } })
+    }
 }

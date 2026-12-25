@@ -44,6 +44,7 @@ internal data class HomeWork(val media: String, val source: String, val id: Stri
                 value.getString("title"), value.optString("author"), value.optString("cover"),
                 value.optJSONArray("tags")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty())
             require(work.title.isNotBlank() && work.id.isNotBlank() && work.key.length <= 72)
+            ContentBlocklist.requireAllowed(work.title)
             require(if (work.media == "novel") NovelSource.valueOf(work.source).enabled
                 else work.media == "comic" && Source.valueOf(work.source) in listOf(Source.DOGE, Source.KUAIKAN))
             work
@@ -179,7 +180,7 @@ internal class HomeFeedStore private constructor(private val app: Context) {
         val rotate = forceRotation || old == null || (allowRotation && (prefs.getInt("selectionSchema", 0) != 4 || HomeFeedPolicy.due(now, old.savedAt, HomeFeedPolicy.ROTATION_MS)))
         val preferredPool = if (pool.any { it.media == "comic" && it.source == Source.DOGE.name })
             pool.filter { it.media != "comic" || it.source == Source.DOGE.name } else pool
-        val candidates = (histories + preferredPool).distinctBy { it.key }
+        val candidates = (histories + preferredPool).filterNot { ContentBlocklist.blocks(it.title) }.distinctBy { it.key }
         val keys = HomeFeedPolicy.arrange(candidates.map { HomeCandidate(it.key, it.title, it.media == "novel") },
             old?.works.orEmpty().map { it.key }.toSet(), now / HomeFeedPolicy.ROTATION_MS,
             histories.firstOrNull { it.media == "novel" }?.key, histories.firstOrNull { it.media == "comic" }?.key,

@@ -222,7 +222,7 @@ class ComicRepository(private val requestClient: OkHttpClient? = null) {
     }
 
     private fun requireAllowed(work: Comic) {
-        if (ContentBlocklist.blocks(work.title)) throw IOException("该作品不可显示")
+        ContentBlocklist.requireAllowed(work.title)
     }
 
     private suspend fun kuaikanList(recent: Boolean, keyword: String?, cursor: String?): ComicPage {
@@ -243,7 +243,7 @@ class ComicRepository(private val requestClient: OkHttpClient? = null) {
         }
         val total = if (keyword == null) json.optInt("total", -1) else data?.optInt("total", -1) ?: -1
         val next = if (array.length() > 0 && (total > page * limit || total < 0 && array.length() == limit)) (page + 1).toString() else null
-        return ComicPage(comics, next)
+        return ComicPage(comics.filterNot { ContentBlocklist.blocks(it.title) }, next)
     }
 
     private suspend fun kuaikanPages(chapter: Chapter): List<Page> {
@@ -279,7 +279,7 @@ class ComicRepository(private val requestClient: OkHttpClient? = null) {
             ?.let { endpoint.resolve(it) ?: it.toHttpUrlOrNull() }
             ?.takeIf { it.isHttps && it.host == endpoint.host && it.encodedPath == endpoint.encodedPath }
             ?.toString()
-        return ComicPage(comics, next)
+        return ComicPage(comics.filterNot { ContentBlocklist.blocks(it.title) }, next)
     }
 
     private suspend fun dogeDetail(work: Comic): ComicDetail {
@@ -316,6 +316,7 @@ class ComicRepository(private val requestClient: OkHttpClient? = null) {
     }
 
     private fun comics(array: JSONArray): List<Comic> = (0 until array.length()).map { comic(array.getJSONObject(it)) }
+        .filterNot { ContentBlocklist.blocks(it.title) }
     private fun comic(value: JSONObject): Comic {
         val authors = value.optJSONArray("authors") ?: JSONArray()
         return Comic(value.getString("id"), value.optString("title", "未命名"), value.optString("imageUrl", ""),

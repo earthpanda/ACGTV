@@ -21,6 +21,7 @@ internal class NovelDetailCache(context: Context) {
         val json = JSONObject(AtomicFile(file(book)).openRead().bufferedReader().use { it.readText() })
         require(json.getInt("version") == 1)
         val cached = novelBook(json.getJSONObject("book"))
+        ContentBlocklist.requireAllowed(cached.title)
         require(cached.key == book.key)
         val array = json.getJSONArray("volumes")
         val volumes = (0 until array.length()).map { index ->

@@ -10,8 +10,11 @@ internal object HomeFeedPolicy {
     const val RETRY_MS = 2 * 60_000L
     const val SNAPSHOT_TTL_SECONDS = 290
 
+    private fun candidates(pool: List<HomeCandidate>) = pool.filterNot { ContentBlocklist.blocks(it.title) }
+        .distinctBy { it.title.lowercase().filter(Char::isLetterOrDigit) }.toMutableList()
+
     fun select(pool: List<HomeCandidate>, previous: Set<String>, seed: Long, count: Int = 4): List<String> {
-        val unique = pool.distinctBy { it.title.lowercase().filter(Char::isLetterOrDigit) }.toMutableList()
+        val unique = candidates(pool)
         java.util.Collections.shuffle(unique, Random(seed))
         val fresh = unique.filter { it.key !in previous }
         val ordered = fresh + unique.filter { it.key in previous }
@@ -25,7 +28,7 @@ internal object HomeFeedPolicy {
     fun due(now: Long, savedAt: Long, interval: Long) = savedAt <= 0 || now < savedAt || now - savedAt >= interval
 
     fun recommendations(pool: List<HomeCandidate>, previous: Set<String>, seed: Long): List<String> {
-        val unique = pool.distinctBy { it.title.lowercase().filter(Char::isLetterOrDigit) }.toMutableList()
+        val unique = candidates(pool)
         java.util.Collections.shuffle(unique, Random(seed))
         val remaining = (unique.filter { it.key !in previous } + unique.filter { it.key in previous }).toMutableList()
         fun take(novel: Boolean?): HomeCandidate? {
@@ -40,7 +43,7 @@ internal object HomeFeedPolicy {
 
     fun arrange(pool: List<HomeCandidate>, previous: Set<String>, seed: Long,
                 novelResume: String?, comicResume: String?, stableKeys: List<String> = emptyList()): List<String> {
-        val shuffled = pool.distinctBy { it.title.lowercase().filter(Char::isLetterOrDigit) }.toMutableList()
+        val shuffled = candidates(pool)
         java.util.Collections.shuffle(shuffled, Random(seed))
         val remaining = (shuffled.filter { it.key !in previous } + shuffled.filter { it.key in previous }).toMutableList()
         fun pick(novel: Boolean, resume: String?, slot: Int): HomeCandidate? {

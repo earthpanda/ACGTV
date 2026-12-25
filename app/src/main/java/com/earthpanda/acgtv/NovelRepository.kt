@@ -95,7 +95,7 @@ internal object NovelParser {
     fun list(source: NovelSource, html: String, url: String, page: Int, category: String = source.categories.first().id): NovelPage {
         checkResponse(html)
         val doc = Jsoup.parse(html, url)
-        val books = if (source == NovelSource.LINOVEL) {
+        val parsedBooks = if (source == NovelSource.LINOVEL) {
             doc.select(".rank-book, a.search-book").mapNotNull { row ->
                 val link = row.selectFirst("a.book-name") ?: row.takeIf { it.tagName() == "a" } ?: return@mapNotNull null
                 val identifier = id(link.attr("href")) ?: return@mapNotNull null
@@ -123,13 +123,14 @@ internal object NovelParser {
                 NovelBook(identifier, title, row.selectFirst(".results_del_R_writername, .authorName, .author, .bookAuthor")?.text().orEmpty(),
                     image(row.selectFirst("img")), source, listOf("轻小说"))
             }
-        }.distinctBy { it.key }.filterNot { ContentBlocklist.blocks(it.title) }
+        }.distinctBy { it.key }
+        val books = parsedBooks.filterNot { ContentBlocklist.blocks(it.title) }
         val next = if (source == NovelSource.LINOVEL) {
             doc.select("a[href*=page=]").any { link ->
                 Regex("[?&]page=(\\d+)").find(link.attr("href"))?.groupValues?.get(1)?.toIntOrNull() == page + 1
             }
         } else doc.select(".PageIn a[page], .informPageIn a[page]").any { it.attr("page").toIntOrNull() == page + 1 }
-        return NovelPage(books, (page + 1).takeIf { next && books.isNotEmpty() })
+        return NovelPage(books, (page + 1).takeIf { next && parsedBooks.isNotEmpty() })
     }
 
     fun detail(original: NovelBook, html: String): NovelDetail {
@@ -243,8 +244,10 @@ class NovelRepository(context: android.content.Context? = null, private val requ
     suspend fun detail(book: NovelBook): NovelDetail = detailUpdates(book).first()
     internal fun detailUpdates(book: NovelBook) = flow {
         if (!book.source.enabled) throw IOException("该来源已移除")
+        ContentBlocklist.requireAllowed(book.title)
         val cached = details.get(book.key) ?: disk?.read(book)?.also { details.put(book.key, it) }
         if (cached != null) {
+            ContentBlocklist.requireAllowed(cached.detail.book.title)
             if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "detail_cache book=${book.id} fresh=${cached.fresh(System.currentTimeMillis())} chapters=${cached.detail.chapters.size}")
             emit(cached.detail)
             if (cached.fresh(System.currentTimeMillis())) return@flow
@@ -261,6 +264,7 @@ class NovelRepository(context: android.content.Context? = null, private val requ
                 val html = fetch(request.build()); val fetched = SystemClock.elapsedRealtime()
                 val cpu = SystemClock.currentThreadTimeMillis()
                 val value = NovelParser.detail(book, html)
+                ContentBlocklist.requireAllowed(value.book.title)
                 if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "detail_loaded book=${book.id} chapters=${value.chapters.size} network_ms=${fetched-started} parse_ms=${SystemClock.elapsedRealtime()-fetched} parse_cpu_ms=${SystemClock.currentThreadTimeMillis()-cpu} ${timing?.summary()}")
                 val snapshot = CachedNovelDetail(value, System.currentTimeMillis())
                 details.put(book.key, snapshot)
@@ -268,6 +272,7 @@ class NovelRepository(context: android.content.Context? = null, private val requ
                 value
             }
         } } catch (failure: CancellationException) { throw failure }
+        catch (failure: ContentBlockedException) { throw failure }
         catch (failure: Exception) {
             if (cached == null) throw failure
             Log.w("ACGTVNovel", "Directory refresh failed; retained cached directory", failure)
@@ -275,13 +280,17 @@ class NovelRepository(context: android.content.Context? = null, private val requ
         }
         if (updated != cached?.detail) emit(updated)
     }.flowOn(Dispatchers.IO)
-    suspend fun content(book: NovelBook, chapter: NovelChapter): NovelContent = if (!book.source.enabled) throw IOException("该来源已移除") else chapters.get(chapter.url) ?: withContext(Dispatchers.IO) {
-        if (chapter.restricted) return@withContext NovelContent(emptyList(), "本章节需要登录或付费，请前往原站查看权限")
-        if (!chapter.url.startsWith(book.source.base + "/")) throw IOException("无效的章节地址")
-        if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "chapter_request source=${book.source} token=${chapter.url.hashCode()}")
-        NovelParser.content(book.source, fetch(Request.Builder().url(chapter.url).header("Referer", book.source.bookUrl(book.id))
-            .tag(ChapterRequest::class.java, ChapterRequest(chapter.url.hashCode(), SystemClock.elapsedRealtime())).build()), chapter.url)
-            .also { if (it.restriction == null) chapters.put(chapter.url, it) }
+    suspend fun content(book: NovelBook, chapter: NovelChapter): NovelContent {
+        ContentBlocklist.requireAllowed(book.title)
+        if (!book.source.enabled) throw IOException("该来源已移除")
+        return chapters.get(chapter.url) ?: withContext(Dispatchers.IO) {
+            if (chapter.restricted) return@withContext NovelContent(emptyList(), "本章节需要登录或付费，请前往原站查看权限")
+            if (!chapter.url.startsWith(book.source.base + "/")) throw IOException("无效的章节地址")
+            if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "chapter_request source=${book.source} token=${chapter.url.hashCode()}")
+            NovelParser.content(book.source, fetch(Request.Builder().url(chapter.url).header("Referer", book.source.bookUrl(book.id))
+                .tag(ChapterRequest::class.java, ChapterRequest(chapter.url.hashCode(), SystemClock.elapsedRealtime())).build()), chapter.url)
+                .also { if (it.restriction == null) chapters.put(chapter.url, it) }
+        }
     }
     private suspend fun fetch(request: Request): String = suspendCancellableCoroutine { continuation ->
         val trace = request.tag(ChapterRequest::class.java)
