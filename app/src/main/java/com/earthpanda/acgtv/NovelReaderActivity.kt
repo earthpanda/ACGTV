@@ -156,7 +156,7 @@ class NovelReaderActivity : TvActivity() {
         job = lifecycleScope.launch {
             try {
                 val pending = warming[value.url]
-                if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_content shared_prefetch=${pending != null}")
+                if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_content chapter_index=${detail?.chapters?.indexOf(value)} shared_prefetch=${pending != null} in_flight=${pending != null && !pending.isCompleted}")
                 val result = if (pending == null) repository.content(book, value) else try {
                     pending.await()
                 } catch (e: Exception) {

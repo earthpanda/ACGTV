@@ -233,6 +233,7 @@ class NovelRepository {
     suspend fun content(book: NovelBook, chapter: NovelChapter): NovelContent = chapters.get(chapter.url) ?: withContext(Dispatchers.IO) {
         if (chapter.restricted) return@withContext NovelContent(emptyList(), "本章节需要登录或付费，请前往原站查看权限")
         if (!chapter.url.startsWith(book.source.base + "/")) throw IOException("无效的章节地址")
+        if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "chapter_request source=${book.source} token=${chapter.url.hashCode()}")
         NovelParser.content(book.source, fetch(Request.Builder().url(chapter.url).header("Referer", book.source.bookUrl(book.id)).build()), chapter.url)
             .also { if (it.restriction == null) chapters.put(chapter.url, it) }
     }

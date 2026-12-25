@@ -43,9 +43,7 @@ open class NovelsFragment : Fragment(), TvPage {
     private var displayed: NovelQuery? = null
     private val positions = mutableMapOf<NovelQuery, Pair<Parcelable?, Int>>()
     private val contentFocusQueries = mutableSetOf<NovelQuery>()
-    private var pagingInteraction = 0L
-    private var requestedInteraction = 0L
-    private var touchGestureTime = Long.MIN_VALUE
+    private val pagination = PaginationTrigger()
     private var forwardNavigation = false
     private var types: RecyclerView? = null
     private var typeAdapter: NovelTypeAdapter? = null
@@ -76,17 +74,10 @@ open class NovelsFragment : Fragment(), TvPage {
             if (!active || !isResumed) return
             if (list.isComputingLayout) { list.postOnAnimation(this); return }
             val value = model.state.value
-            if (!value.ready || value.loading || value.error != null || value.next == null || pagingInteraction <= requestedInteraction) return
+            if (!value.ready || value.loading || value.error != null || value.next == null || !pagination.pending) return
             val posters = adapter?.posters ?: return
-            var last = -1
-            for (i in 0 until list.childCount) {
-                val child = list.getChildAt(i)
-                if (child.bottom <= 0 || child.top >= list.height) continue
-                val holder = list.getChildViewHolder(child)
-                if (holder.bindingAdapter === posters) last = maxOf(last, holder.bindingAdapterPosition)
-            }
-            if (!NovelPagingPolicy.nearEnd(value.books.size, last, if (list.hasFocus()) posters.focusedIndex(list) else null)) return
-            requestedInteraction = pagingInteraction
+            if (!NovelPagingPolicy.nearEnd(value.books.size, list.lastVisibleRow(posters))) return
+            if (!pagination.consume()) return
             model.more()
         }
     }
@@ -143,8 +134,11 @@ open class NovelsFragment : Fragment(), TvPage {
         }
         grid = list
         list.setOnTouchListener { _, event ->
-            if ((event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) && event.downTime != touchGestureTime) {
-                touchGestureTime = event.downTime; pagingInteraction++; focusVersion++
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { pagination.touchStart(event.y); focusVersion++ }
+                MotionEvent.ACTION_MOVE -> pagination.touchMove(event.y, model.state.value.loading)
+                MotionEvent.ACTION_UP -> pagination.touchEnd()
+                MotionEvent.ACTION_CANCEL -> pagination.cancel()
             }
             false
         }
@@ -160,7 +154,8 @@ open class NovelsFragment : Fragment(), TvPage {
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) { if (newState == RecyclerView.SCROLL_STATE_IDLE) { scheduleCovers(); list.post(prewarm) } }
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                if (dy > 0 && active) scheduleMore()
+                if (dy < 0) { pagination.cancel(); list.removeCallbacks(more) }
+                else if (dy > 0 && active) scheduleMore()
             }
         })
         list.addItemDecoration(object : RecyclerView.ItemDecoration() {
@@ -194,7 +189,7 @@ open class NovelsFragment : Fragment(), TvPage {
         val previousBooks = adapter?.books.orEmpty()
         val focusKey = if (!changed && list.hasFocus()) previousBooks.getOrNull(focusedIndex)?.key else null
         val navigationVersion = focusVersion
-        if (changed) { displayed = value.query; restoredQuery = null; focusedIndex = positions[value.query]?.second ?: 0; preferredColumn = focusedIndex % COMIC_COLUMNS; requestedInteraction = pagingInteraction }
+        if (changed) { displayed = value.query; restoredQuery = null; focusedIndex = positions[value.query]?.second ?: 0; preferredColumn = focusedIndex % COMIC_COLUMNS; pagination.cancel() }
         title?.text = if (value.query.shelf) "我的书架" else if (value.query.keyword.isBlank()) novelSource.label else "搜索 · ${value.query.keyword}"
         options?.visibility = if (value.query.shelf) View.GONE else View.VISIBLE
         val submitted = android.os.SystemClock.elapsedRealtime()
@@ -273,9 +268,19 @@ open class NovelsFragment : Fragment(), TvPage {
     }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
-            focusVersion++
+            if (grid?.hasFocus() != true) focusVersion++
             forwardNavigation = event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
-            if (grid?.hasFocus() == true && forwardNavigation) pagingInteraction++
+            if (grid?.hasFocus() == true) {
+                if (navigation.isReversing(event)) {
+                    focusVersion++
+                    grid?.stopScroll(); intendedIndex = null
+                    adapter?.posters?.focusedIndex(grid!!)?.let { focusedIndex = it; preferredColumn = it % COMIC_COLUMNS }
+                }
+                if (forwardNavigation) pagination.forward(model.state.value.loading)
+                else if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    pagination.cancel(); grid?.removeCallbacks(more)
+                }
+            }
         }
         val wasHeld = navigation.isHeld; if (grid?.hasFocus() == true || event.action == KeyEvent.ACTION_UP) navigation.onKey(event)
         if (navigation.isHeld) { navigation.suppressFocusVisuals = true; adapter?.refreshFocus(grid, navigation.suppressFocusVisuals); if (!imagesPaused) { Glide.with(this).pauseRequests(); imagesPaused = true } }
@@ -302,11 +307,11 @@ open class NovelsFragment : Fragment(), TvPage {
     }
     override fun setPageActive(active: Boolean) {
         this.active = active
-        if (!active) { savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); grid?.stopScroll() }
+        if (!active) { pagination.cancel(); savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); grid?.stopScroll() }
         else if (view != null) { show(desired); scheduleCovers(); grid?.post(prewarm) }
     }
     override fun onResume() { super.onResume(); if (active) { show(desired); scheduleCovers(); grid?.post(prewarm) } }
-    override fun onPause() { savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); super.onPause() }
+    override fun onPause() { pagination.cancel(); savePosition(); loader?.cancel(); focusVersion++; releaseNavigation(); grid?.removeCallbacks(more); grid?.removeCallbacks(covers); grid?.removeCallbacks(prewarm); super.onPause() }
     override fun handleBack(): Boolean = if ((!shelfRoot && desired.shelf) || desired.keyword.isNotBlank()) { select(desired.copy(keyword = "", shelf = false), true); true } else false
     override fun onDestroyView() {
         savePosition(); view?.viewTreeObserver?.removeOnGlobalFocusChangeListener(focusObserver)

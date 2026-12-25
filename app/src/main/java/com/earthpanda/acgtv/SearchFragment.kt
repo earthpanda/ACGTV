@@ -8,6 +8,7 @@ import android.os.Parcelable
 import android.text.InputType
 import android.view.Gravity
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -59,6 +60,7 @@ class SearchFragment : Fragment(), TvPage {
     private var focusVersion = 0
     private var active = true
     private var imagesPaused = false
+    private val pagination = PaginationTrigger()
     private var draft = ""
     private val covers = Runnable { loadCovers() }
     private var mediaLoader: DeferredTabLoader<SearchMedia>? = null
@@ -114,6 +116,15 @@ class SearchFragment : Fragment(), TvPage {
         val area = FrameLayout(requireContext()); root.addView(area, LinearLayout.LayoutParams(-1, 0, 1f))
         val list = createCatalogGrid(requireContext(), ui::pt, navigation).apply { setPadding(ui.pt(60), 0, ui.pt(40), ui.pt(24)) }
         grid = list
+        list.setOnTouchListener { _, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { pagination.touchStart(event.y); focusVersion++ }
+                MotionEvent.ACTION_MOVE -> pagination.touchMove(event.y, model.state.value.result.loading)
+                MotionEvent.ACTION_UP -> pagination.touchEnd()
+                MotionEvent.ACTION_CANCEL -> pagination.cancel()
+            }
+            false
+        }
         val adapter = PosterGridAdapter<SearchEntry>(ui::pt, { index, entry ->
             selectedIndex = index; savePosition()
             entry.comic?.let { startActivity(it.detailIntent(requireContext())) }
@@ -126,7 +137,9 @@ class SearchFragment : Fragment(), TvPage {
         val tail = CatalogFooterAdapter(ui::pt) { model.more(true) }; footer = tail
         list.adapter = ConcatAdapter(ConcatAdapter.Config.Builder().setIsolateViewTypes(false).build(), adapter, tail)
         list.addOnScrollListener(object : RecyclerView.OnScrollListener() {
-            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) { if (dy > 0) requestMore() }
+            override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+                if (dy < 0) pagination.cancel() else if (dy > 0) requestMore()
+            }
             override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
                 if (newState == RecyclerView.SCROLL_STATE_IDLE) { scheduleCovers(); requestMore() } else list.removeCallbacks(covers)
             }
@@ -162,6 +175,7 @@ class SearchFragment : Fragment(), TvPage {
         val key = "${state.keyword}:${state.source}"
         val changed = key != shownKey
         if (changed) {
+            pagination.cancel()
             savePosition(); shownKey = key; focusVersion++; navigation.clear(); intended = null
             selectedIndex = positions[key]?.second ?: 0; preferredColumn = selectedIndex % COMIC_COLUMNS
         }
@@ -201,9 +215,14 @@ class SearchFragment : Fragment(), TvPage {
         retry?.isEnabled = result.retrySeconds == 0L
     }
     private fun savePosition() { if (shownKey.isNotEmpty()) grid?.let { positions[shownKey] = it.layoutManager?.onSaveInstanceState() to selectedIndex } }
-    private fun sidebar() { (activity as? MainActivity)?.focusSidebar() }
+    private fun leaveResults() {
+        focusVersion++; intended = null; pagination.cancel(); navigation.clear(); grid?.stopScroll()
+        grid?.let { posters?.clearFocusVisuals(it) }; scheduleCovers()
+    }
+    private fun sidebar() { leaveResults(); (activity as? MainActivity)?.focusSidebar() }
     private fun focusTab(list: RecyclerView?, adapter: NovelTypeAdapter?) {
         list ?: return; adapter ?: return
+        leaveResults()
         val position = adapter.items.indexOfFirst { it.id == adapter.selected }
         val holder = list.findViewHolderForAdapterPosition(position)
         if (holder != null) holder.itemView.requestFocus()
@@ -219,12 +238,10 @@ class SearchFragment : Fragment(), TvPage {
     private fun focusResults() { if (entries.isNotEmpty()) { model.select(model.state.value.source); moveTo(selectedIndex.coerceIn(entries.indices), false) } else if (retry?.visibility == View.VISIBLE) retry?.requestFocus() }
     private fun requestMore() {
         val list = grid ?: return
-        if (!active || !isResumed || entries.isEmpty() || navigation.isHeld) return
-        val nearEnd = selectedIndex >= entries.size - 12 || (0 until list.childCount).any {
-            val child = list.getChildAt(it)
-            child.top < list.height && list.getChildViewHolder(child).bindingAdapter === posters && list.getChildAdapterPosition(child) >= (entries.size - 1) / COMIC_COLUMNS - 1
-        }
-        if (nearEnd) model.more()
+        val result = model.state.value.result
+        if (!active || !isResumed || entries.isEmpty() || result.loading || result.error != null || !result.batch.hasMore || !pagination.pending) return
+        val adapter = posters ?: return
+        if (NovelPagingPolicy.nearEnd(entries.size, list.lastVisibleRow(adapter)) && pagination.consume()) model.more()
     }
     private fun moveFrom(index: Int, key: Int): Boolean {
         val current = intended ?: index
@@ -262,6 +279,17 @@ class SearchFragment : Fragment(), TvPage {
     }
     override fun focusContent() { input?.requestFocus() }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && grid?.hasFocus() == true) {
+            if (navigation.isReversing(event)) {
+                focusVersion++
+                grid?.stopScroll(); intended = null
+                posters?.focusedIndex(grid!!)?.let { selectedIndex = it; preferredColumn = it % COMIC_COLUMNS }
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT -> { pagination.forward(model.state.value.result.loading); requestMore() }
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT -> pagination.cancel()
+            }
+        }
         if (grid?.hasFocus() == true || event.action == KeyEvent.ACTION_UP) navigation.onKey(event)
         if (navigation.isHeld) { navigation.suppressFocusVisuals = true; grid?.let { posters?.clearFocusVisuals(it) }; if (!imagesPaused) { Glide.with(this).pauseRequests(); imagesPaused = true } }
         else if (event.action == KeyEvent.ACTION_UP) { intended?.let { moveTo(it, false) }; scheduleCovers(); requestMore() }
@@ -271,10 +299,10 @@ class SearchFragment : Fragment(), TvPage {
     override fun setPageActive(active: Boolean) {
         this.active = active
         if (active && view != null) render(model.state.value)
-        else if (!active) { savePosition(); mediaLoader?.cancel(); navigation.clear(); intended = null; focusVersion++; grid?.removeCallbacks(covers); grid?.stopScroll() }
+        else if (!active) { pagination.cancel(); savePosition(); mediaLoader?.cancel(); navigation.clear(); intended = null; focusVersion++; grid?.removeCallbacks(covers); grid?.stopScroll() }
     }
     override fun onResume() { super.onResume(); if (active) { render(model.state.value); scheduleCovers() } }
-    override fun onPause() { savePosition(); mediaLoader?.cancel(); focusVersion++; navigation.clear(); super.onPause() }
+    override fun onPause() { pagination.cancel(); savePosition(); mediaLoader?.cancel(); focusVersion++; navigation.clear(); super.onPause() }
     override fun handleBack() = false
     override fun onDestroyView() {
         draft = input?.text?.toString() ?: draft; savePosition(); mediaLoader?.cancel(); mediaLoader = null; grid?.removeCallbacks(covers)

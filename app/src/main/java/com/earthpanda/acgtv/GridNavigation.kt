@@ -25,6 +25,14 @@ internal class GridNavigation(private val pixelsPerPoint: Float) : BaseGridView.
     val isRecent get() = SystemClock.uptimeMillis() - lastDown < 300L
     val animateFocus get() = mode == Mode.SINGLE
 
+    fun isReversing(event: KeyEvent): Boolean = event.action == KeyEvent.ACTION_DOWN && when (lastKey) {
+        KeyEvent.KEYCODE_DPAD_UP -> event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN
+        KeyEvent.KEYCODE_DPAD_DOWN -> event.keyCode == KeyEvent.KEYCODE_DPAD_UP
+        KeyEvent.KEYCODE_DPAD_LEFT -> event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
+        KeyEvent.KEYCODE_DPAD_RIGHT -> event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT
+        else -> false
+    }
+
     fun onKey(event: KeyEvent) {
         if (event.keyCode !in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) return
         if (event.action == KeyEvent.ACTION_DOWN) {
@@ -44,7 +52,7 @@ internal class GridNavigation(private val pixelsPerPoint: Float) : BaseGridView.
         }
     }
 
-    fun clear() { heldKey = KeyEvent.KEYCODE_UNKNOWN; startColumn = null; suppressFocusVisuals = false; restoreVersion++ }
+    fun clear() { heldKey = KeyEvent.KEYCODE_UNKNOWN; lastKey = KeyEvent.KEYCODE_UNKNOWN; startColumn = null; suppressFocusVisuals = false; restoreVersion++ }
 
     override fun configSmoothScrollByInterpolator(dx: Int, dy: Int): Interpolator = when (mode) {
         Mode.SINGLE -> single

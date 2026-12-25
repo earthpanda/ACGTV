@@ -80,7 +80,7 @@ class MineFragment : Fragment(), TvPage {
             val adapter = NovelTypeAdapter(ui, items, { item, immediate ->
                 if (item.id != (list.adapter as NovelTypeAdapter).selected) choose(item.id)
                 if (immediate) loader?.flush()
-            }, { if (mediaRow) focusTab() else focusContent() }, { (activity as? MainActivity)?.focusSidebar() },
+            }, { if (mediaRow) focusTab() else focusContent() }, ::sidebar,
                 underlined = mediaRow, up = if (mediaRow) null else ({ focusMediaTab() })).apply { selected = initial }
             list.adapter = adapter; tabs.add(list to adapter)
             return list
@@ -164,19 +164,26 @@ class MineFragment : Fragment(), TvPage {
     private fun moveFrom(index: Int, key: Int): Boolean {
         val current = intended ?: index
         when (key) {
-            KeyEvent.KEYCODE_DPAD_LEFT -> if (current % COMIC_COLUMNS == 0) (activity as? MainActivity)?.focusSidebar() else { preferredColumn = current % COMIC_COLUMNS - 1; moveTo(current - 1) }
+            KeyEvent.KEYCODE_DPAD_LEFT -> if (current % COMIC_COLUMNS == 0) sidebar() else { preferredColumn = current % COMIC_COLUMNS - 1; moveTo(current - 1) }
             KeyEvent.KEYCODE_DPAD_RIGHT -> if (current % COMIC_COLUMNS < COMIC_COLUMNS - 1 && current < entries.lastIndex) { preferredColumn = current % COMIC_COLUMNS + 1; moveTo(current + 1) }
             KeyEvent.KEYCODE_DPAD_UP -> if (current < COMIC_COLUMNS) focusTab() else moveTo(((current / COMIC_COLUMNS - 1) * COMIC_COLUMNS + preferredColumn).coerceAtMost(entries.lastIndex))
             KeyEvent.KEYCODE_DPAD_DOWN -> if (current / COMIC_COLUMNS < entries.lastIndex / COMIC_COLUMNS) moveTo(((current / COMIC_COLUMNS + 1) * COMIC_COLUMNS + preferredColumn).coerceAtMost(entries.lastIndex))
             else -> return false
         }; return true
     }
+    private fun leaveResults() {
+        focusVersion++; intended = null; navigation.clear(); grid?.stopScroll()
+        grid?.let { posters?.clearFocusVisuals(it) }; scheduleCovers()
+    }
+    private fun sidebar() { leaveResults(); (activity as? MainActivity)?.focusSidebar() }
     private fun focusTab() {
+        leaveResults()
         tabs.lastOrNull()?.let { (list, adapter) ->
             list.findViewHolderForAdapterPosition(adapter.items.indexOfFirst { it.id == adapter.selected })?.itemView?.requestFocus()
         }
     }
     private fun focusMediaTab() {
+        leaveResults()
         tabs.firstOrNull()?.let { (list, adapter) ->
             list.findViewHolderForAdapterPosition(adapter.items.indexOfFirst { it.id == adapter.selected })?.itemView?.requestFocus()
         }
@@ -213,6 +220,10 @@ class MineFragment : Fragment(), TvPage {
         if (entries.isEmpty()) discover?.requestFocus() else moveTo(selectedIndex.coerceIn(entries.indices), false)
     }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (grid?.hasFocus() == true && navigation.isReversing(event)) {
+            focusVersion++; grid?.stopScroll(); intended = null
+            posters?.focusedIndex(grid!!)?.let { selectedIndex = it; preferredColumn = it % COMIC_COLUMNS }
+        }
         if (grid?.hasFocus() == true || event.action == KeyEvent.ACTION_UP) navigation.onKey(event)
         if (navigation.isHeld) {
             navigation.suppressFocusVisuals = true; grid?.let { posters?.clearFocusVisuals(it) }

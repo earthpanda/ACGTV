@@ -79,7 +79,7 @@ open class ContentFragment : Fragment(), TvPage {
     private var chapterPrewarmRunner: Runnable? = null
     private var prefetchRunner: Runnable? = null
     private var nextAutoLoadMs = 0L
-    private var paginationInteraction = false
+    private val pagination = PaginationTrigger()
     private lateinit var navigation: GridNavigation
     private var glidePausedForNavigation = false
     private val catalogFocusListener = ViewTreeObserver.OnGlobalFocusChangeListener { _, _ ->
@@ -180,7 +180,7 @@ open class ContentFragment : Fragment(), TvPage {
 
     override fun onPause() {
         focusVersion++
-        paginationInteraction = false
+        pagination.cancel()
         releaseNavigation()
         cancelPageCallbacks()
         grid?.stopScroll()
@@ -249,9 +249,20 @@ open class ContentFragment : Fragment(), TvPage {
         val activeGrid = grid
         if (activeGrid?.hasFocus() == true) {
             val currentAdapter = adapter
+            if (navigation.isReversing(event)) {
+                navigation.restoreVersion++
+                activeGrid.stopScroll()
+                val row = activeGrid.findFocus()?.let(activeGrid::findContainingViewHolder)?.absoluteAdapterPosition
+                if (row != null && row != RecyclerView.NO_POSITION) activeGrid.setSelectedPosition(row)
+            }
+            if (event.action == KeyEvent.ACTION_DOWN &&
+                (event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT)) {
+                pagination.cancel()
+                prefetchRunner?.let(activeGrid::removeCallbacks)
+            }
             if (event.action == KeyEvent.ACTION_DOWN &&
                 (event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
-                paginationInteraction = true
+                pagination.forward((model.state.value.screen as? Screen.Catalog)?.loadingMore == true)
                 currentAdapter?.let { requestMoreNearEnd(activeGrid, it) }
             }
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -277,6 +288,11 @@ open class ContentFragment : Fragment(), TvPage {
         }
         val activeChapters = chapterGrid
         if (activeChapters?.hasFocus() == true) {
+            if (navigation.isReversing(event)) {
+                chapterRestoreVersion++
+                activeChapters.stopScroll()
+                chapterAdapter?.focusedRow(activeChapters)?.let { activeChapters.setSelectedPosition(it) }
+            }
             val direction = event.keyCode == KeyEvent.KEYCODE_DPAD_UP || event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN ||
                 event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT
             if (direction && event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
@@ -493,7 +509,12 @@ open class ContentFragment : Fragment(), TvPage {
         val list = createCatalogGrid(requireContext(), ::pt, navigation)
         grid = list
         list.setOnTouchListener { _, event ->
-            if (event.actionMasked == MotionEvent.ACTION_MOVE) paginationInteraction = true
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> pagination.touchStart(event.y)
+                MotionEvent.ACTION_MOVE -> pagination.touchMove(event.y, (model.state.value.screen as? Screen.Catalog)?.loadingMore == true)
+                MotionEvent.ACTION_UP -> pagination.touchEnd()
+                MotionEvent.ACTION_CANCEL -> pagination.cancel()
+            }
             false
         }
         val comicAdapter = ComicGridAdapter(::pt, { position, comic ->
@@ -579,7 +600,8 @@ open class ContentFragment : Fragment(), TvPage {
                 }
             }
             override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
-                if (dy >= 0) requestMoreNearEnd(list, comicAdapter)
+                if (dy < 0) { pagination.cancel(); prefetchRunner?.let(list::removeCallbacks) }
+                else if (dy > 0) requestMoreNearEnd(list, comicAdapter)
             }
         })
         column.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -600,10 +622,10 @@ open class ContentFragment : Fragment(), TvPage {
     }
 
     private fun requestMoreNearEnd(list: VerticalGridView, comicAdapter: ComicGridAdapter) {
-        if (!pageActive || !paginationInteraction) return
+        if (!pageActive || !pagination.pending) return
         val current = model.state.value.screen as? Screen.Catalog ?: return
         if (!current.ready || current.next == null || current.loadingMore || current.moreError != null || current.comics.isEmpty()) return
-        val lastRow = (0 until list.childCount).maxOfOrNull { list.getChildAdapterPosition(list.getChildAt(it)) } ?: return
+        val lastRow = list.lastVisibleRow(comicAdapter)
         if (!PaginationPolicy.nearEnd(comicAdapter.itemCount, lastRow)) return
         val delay = nextAutoLoadMs - SystemClock.uptimeMillis()
         if (delay > 0) {
@@ -611,6 +633,7 @@ open class ContentFragment : Fragment(), TvPage {
             return
         }
         nextAutoLoadMs = SystemClock.uptimeMillis() + 1500L
+        if (!pagination.consume()) return
         model.loadMore()
     }
 
@@ -644,6 +667,7 @@ open class ContentFragment : Fragment(), TvPage {
     }
 
     private fun releaseNavigation() {
+        pagination.cancel()
         navigation.clear()
         chapterFocusSuppressed = false
         chapterGrid?.let { chapterAdapter?.setFocusedVisual(it, true) }
@@ -659,7 +683,7 @@ open class ContentFragment : Fragment(), TvPage {
         val list = grid ?: return
         val currentAdapter = adapter ?: return
         if (activeQueryId != screen.queryId) {
-            activeQueryId = screen.queryId; committedQueryId = -1L; lastItems = null; nextAutoLoadMs = 0L
+            activeQueryId = screen.queryId; committedQueryId = -1L; lastItems = null; nextAutoLoadMs = 0L; pagination.cancel()
         }
         list.isFocusable = screen.comics.isNotEmpty()
         list.descendantFocusability = if (screen.comics.isEmpty()) ViewGroup.FOCUS_BLOCK_DESCENDANTS else ViewGroup.FOCUS_AFTER_DESCENDANTS
@@ -1127,8 +1151,8 @@ open class ContentFragment : Fragment(), TvPage {
     }
 
     private inner class ChapterAdapter(private var items: List<Chapter>, private val click: (Int, Chapter) -> Unit) : RecyclerView.Adapter<ChapterAdapter.Holder>() {
-        private var boundaryIndex: Int? = null
-        fun submit(chapters: List<Chapter>) { boundaryIndex = null; items = chapters; notifyDataSetChanged() }
+        private var lastDirection = KeyEvent.KEYCODE_UNKNOWN
+        fun submit(chapters: List<Chapter>) { lastDirection = KeyEvent.KEYCODE_UNKNOWN; items = chapters; notifyDataSetChanged() }
         private val preparedButtons = ArrayDeque<TextView>()
         inner class Holder(row: ConstraintLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
         override fun getItemCount() = (items.size + CHAPTER_COLUMNS - 1) / CHAPTER_COLUMNS
@@ -1147,8 +1171,7 @@ open class ContentFragment : Fragment(), TvPage {
                     text.onFocusChangeListener = View.OnFocusChangeListener { view, focused ->
                         val rowIndex = chapterGrid?.getChildAdapterPosition(row) ?: RecyclerView.NO_POSITION
                         val index = rowIndex * CHAPTER_COLUMNS + column
-                        if (!focused && boundaryIndex == index) boundaryIndex = null
-                        val showFocus = focused && (!chapterFocusSuppressed || boundaryIndex == index)
+                        val showFocus = view.hasFocus() && (!chapterFocusSuppressed || GridBoundaryPolicy.blocked(index, items.size, CHAPTER_COLUMNS, lastDirection))
                         if (showFocus == showingFocus) return@OnFocusChangeListener
                         showingFocus = showFocus
                         originalFocusListener?.onFocusChange(view, showFocus)
@@ -1178,10 +1201,8 @@ open class ContentFragment : Fragment(), TvPage {
             buttons.forEachIndexed { column, text -> text.setOnKeyListener { _, code, event ->
                 if (event.action == KeyEvent.ACTION_DOWN && holder.bindingAdapterPosition != RecyclerView.NO_POSITION) {
                     val index = holder.bindingAdapterPosition * CHAPTER_COLUMNS + column
-                    boundaryIndex = null
-                    if (GridBoundaryPolicy.blocked(index, items.size, CHAPTER_COLUMNS, code) && text.hasFocus()) {
-                        boundaryIndex = index; text.onFocusChangeListener?.onFocusChange(text, true)
-                    }
+                    lastDirection = code
+                    text.onFocusChangeListener?.onFocusChange(text, text.hasFocus())
                 }
                 false
             } }
@@ -1208,8 +1229,7 @@ open class ContentFragment : Fragment(), TvPage {
         fun setFocusedVisual(list: RecyclerView, focused: Boolean) {
             val view = list.findFocus() as? TextView ?: return
             if (list.findContainingViewHolder(view) !is Holder) return
-            val index = focusedRow(list)?.let { row -> focusedColumn(list)?.let { row * CHAPTER_COLUMNS + it } }
-            view.onFocusChangeListener?.onFocusChange(view, focused || index != null && boundaryIndex == index)
+            view.onFocusChangeListener?.onFocusChange(view, view.hasFocus())
         }
         fun restoreColumn(list: RecyclerView, column: Int?): Boolean {
             val focused = list.findFocus() ?: return false

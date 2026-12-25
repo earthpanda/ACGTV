@@ -69,15 +69,24 @@ internal open class PosterGridAdapter<T : Any>(
         override fun areContentsTheSame(old: Row<T>, new: Row<T>) = old == new
     })
     private var latest = emptyList<PosterItem<T>>()
-    private var boundaryIndex: Int? = null
+    private var attachedList: RecyclerView? = null
+    private var lastDirection = KeyEvent.KEYCODE_UNKNOWN
+    private fun atBoundary(index: Int) = GridBoundaryPolicy.blocked(index, latest.size, COMIC_COLUMNS, lastDirection)
     private val preparedCards = ArrayDeque<Card>()
     private val focusInterpolator = PathInterpolator(0.3f, 0.35f, 0.15f, 0.89f)
     private val titleTypeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
 
     fun submitItems(comics: List<PosterItem<T>>, onCommitted: () -> Unit) {
+        if (comics.size < latest.size || latest.indices.any { latest[it].id != comics[it].id || latest[it].source != comics[it].source }) {
+            lastDirection = KeyEvent.KEYCODE_UNKNOWN
+        }
         latest = comics
         val rows = comics.chunked(COMIC_COLUMNS).mapIndexed { index, items -> Row(index, items) }
-        if (differ.currentList == rows) onCommitted() else differ.submitList(rows, onCommitted)
+        val committed = {
+            attachedList?.let { setFocusedVisual(it, !suppressFocus(), false) }
+            onCommitted()
+        }
+        if (differ.currentList == rows) committed() else differ.submitList(rows, committed)
     }
 
     inner class Card(val root: FrameLayout, private val poster: FrameLayout,
@@ -218,18 +227,19 @@ internal open class PosterGridAdapter<T : Any>(
         cards.forEachIndexed { column, card ->
             val focusListener = card.root.onFocusChangeListener
             card.root.setOnFocusChangeListener { view, focused ->
-                if (!focused && boundaryIndex == current(holder, column)?.first) { boundaryIndex = null; card.focus(false, false) }
-                focusListener?.onFocusChange(view, focused)
+                if (!focused) card.focus(false, false)
+                else if (current(holder, column)?.first?.let(::atBoundary) == true) card.focus(true, false)
+                else focusListener?.onFocusChange(view, true)
                 if (focused) current(holder, column)?.let { onFocused(it.first) }
             }
             card.root.setOnClickListener { current(holder, column)?.let { (index, comic) -> onClick(index, comic) } }
             card.root.setOnKeyListener { _, code, event ->
                 if (event.action != KeyEvent.ACTION_DOWN) false
                 else current(holder, column)?.let { (index, _) ->
-                    boundaryIndex = null
+                    lastDirection = code
                     val blocked = GridBoundaryPolicy.blocked(index, latest.size, COMIC_COLUMNS, code)
                     val handled = onBoundary(index, code)
-                    if (blocked && card.root.hasFocus()) { boundaryIndex = index; card.focus(true, false) }
+                    if (card.root.hasFocus()) card.focus(!suppressFocus() || blocked, false)
                     handled
                 } ?: false
             }
@@ -262,13 +272,13 @@ internal open class PosterGridAdapter<T : Any>(
     fun setFocusedVisual(list: RecyclerView, focused: Boolean, animate: Boolean) {
         val view = list.findFocus() ?: return
         val holder = list.findContainingViewHolder(view) as? PosterGridAdapter<T>.Holder ?: return
-        holder.cards.firstOrNull { it.root.hasFocus() }?.focus(focused || boundaryIndex != null && boundaryIndex == focusedIndex(list), animate)
+        holder.cards.firstOrNull { it.root.hasFocus() }?.focus(focused || focusedIndex(list)?.let(::atBoundary) == true, animate)
     }
 
     fun clearFocusVisuals(list: RecyclerView) {
         for (index in 0 until list.childCount) {
             (list.getChildViewHolder(list.getChildAt(index)) as? PosterGridAdapter<T>.Holder)?.cards?.forEach {
-                it.focus(it.root.hasFocus() && boundaryIndex != null && boundaryIndex == focusedIndex(list), false)
+                it.focus(it.root.hasFocus() && focusedIndex(list)?.let(::atBoundary) == true, false)
             }
         }
     }
@@ -301,5 +311,6 @@ internal open class PosterGridAdapter<T : Any>(
             (list.getChildViewHolder(list.getChildAt(index)) as? PosterGridAdapter<T>.Holder)?.cards?.forEach { it.recycle() }
         }
     }
-    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) { boundaryIndex = null; preparedCards.clear(); super.onDetachedFromRecyclerView(recyclerView) }
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) { attachedList = recyclerView; super.onAttachedToRecyclerView(recyclerView) }
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) { attachedList = null; lastDirection = KeyEvent.KEYCODE_UNKNOWN; preparedCards.clear(); super.onDetachedFromRecyclerView(recyclerView) }
 }

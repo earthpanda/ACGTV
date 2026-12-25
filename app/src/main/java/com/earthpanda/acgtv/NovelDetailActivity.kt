@@ -190,6 +190,7 @@ class NovelDetailActivity : TvActivity() {
         volume.scrollToPosition(volumeIndex)
     }
     private fun focusVolume() {
+        focusVersion++; targetIndex = null; navigation.clear(); grid.stopScroll(); rows.refresh(grid)
         volume.scrollToPosition(volumeIndex)
         volume.post { volume.findViewHolderForAdapterPosition(volumeIndex)?.itemView?.requestFocus() }
     }
@@ -221,6 +222,10 @@ class NovelDetailActivity : TvActivity() {
     }
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (::navigation.isInitialized) {
+            if (grid.hasFocus() && navigation.isReversing(event)) {
+                focusVersion++; targetIndex = null; grid.stopScroll()
+                preferredColumn = chapterIndex % 4
+            }
             val held = navigation.isHeld
             if (grid.hasFocus() || event.action == KeyEvent.ACTION_UP) navigation.onKey(event)
             if (navigation.isHeld) { navigation.suppressFocusVisuals = true; rows.refresh(grid) }
@@ -237,10 +242,10 @@ internal class NovelChapterRows(
     private val ui: NovelUi, private val open: (NovelChapter) -> Unit, private val focused: (Int) -> Unit,
     private val key: (Int, Int) -> Boolean, private val suppress: () -> Boolean,
 ) : RecyclerView.Adapter<NovelChapterRows.Holder>() {
-    private var boundaryIndex: Int? = null
+    private var lastDirection = KeyEvent.KEYCODE_UNKNOWN
     var items: List<NovelChapter> = emptyList(); private set
     inner class Holder(val row: LinearLayout, val buttons: List<TextView>) : RecyclerView.ViewHolder(row)
-    fun submit(value: List<NovelChapter>) { boundaryIndex = null; items = value; notifyDataSetChanged() }
+    fun submit(value: List<NovelChapter>) { lastDirection = KeyEvent.KEYCODE_UNKNOWN; items = value; notifyDataSetChanged() }
     override fun getItemCount() = (items.size + 3) / 4
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): Holder {
         val row = LinearLayout(ui.context).apply { orientation = LinearLayout.HORIZONTAL; layoutParams = RecyclerView.LayoutParams(-1, ui.pt(83)); setPadding(0, ui.pt(5), 0, ui.pt(11)) }
@@ -251,21 +256,20 @@ internal class NovelChapterRows(
         val holder = Holder(row, buttons)
         buttons.forEachIndexed { col, button ->
             fun index() = holder.bindingAdapterPosition.takeUnless { it == RecyclerView.NO_POSITION }?.let { it * 4 + col }
-            button.setOnFocusChangeListener { _, hasFocus -> index()?.let { if (!hasFocus && boundaryIndex == it) boundaryIndex = null; if (hasFocus) focused(it); style(button, items.getOrNull(it), it) } }
+            button.setOnFocusChangeListener { _, hasFocus -> index()?.let { if (hasFocus) focused(it); style(button, items.getOrNull(it), it) } }
             button.setOnClickListener { index()?.let(items::getOrNull)?.let(open) }
             button.setOnKeyListener { _, code, event ->
                 event.action == KeyEvent.ACTION_DOWN && index()?.let { current ->
-                    boundaryIndex = null
-                    val blocked = GridBoundaryPolicy.blocked(current, items.size, 4, code)
+                    lastDirection = code
                     val handled = key(current, code)
-                    if (blocked && button.hasFocus()) { boundaryIndex = current; style(button, items.getOrNull(current), current) }
+                    if (button.hasFocus()) style(button, items.getOrNull(current), current)
                     handled
                 } == true
             }
         }; return holder
     }
     private fun style(button: TextView, chapter: NovelChapter?, index: Int) {
-        val focus = button.hasFocus() && (!suppress() || boundaryIndex == index)
+        val focus = button.hasFocus() && (!suppress() || GridBoundaryPolicy.blocked(index, items.size, 4, lastDirection))
         if (button.tag != focus) { button.tag = focus; button.background = ui.shape(0xFF1E2530.toInt(), 10, Color.WHITE.takeIf { focus }) }
         val color = if (chapter?.restricted == true) 0xFFB7AA98.toInt() else if (focus) Color.WHITE else 0xFFBDC7D7.toInt()
         if (button.currentTextColor != color) button.setTextColor(color)

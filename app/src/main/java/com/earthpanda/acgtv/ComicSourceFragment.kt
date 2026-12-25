@@ -154,14 +154,6 @@ open class ComicSourceFragment : Fragment(), TvPage {
 
     fun focusSelectedTab() { (if (recent) recentTab else hotTab)?.requestFocus() }
 
-    fun releaseHiddenViews() {
-        if (childFragmentManager.isStateSaved) return
-        val transaction = childFragmentManager.beginTransaction().setReorderingAllowed(true)
-        for (fragment in childFragmentManager.fragments) {
-            if (fragment !== currentCatalog && !fragment.isDetached) transaction.detach(fragment)
-        }
-        transaction.commitNow()
-    }
     override fun setPageActive(active: Boolean) {
         pageActive = active
         if (!active) tabLoader?.cancel()

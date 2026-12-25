@@ -88,6 +88,7 @@ internal class SearchModel : ViewModel() {
         jobs[source] = viewModelScope.launch {
             try {
                 val batch = nextSearchBatch(old.batch) { cursor ->
+                    if (BuildConfig.DEBUG) android.util.Log.d("ACGTVSearch", "page_request source=$source query_id=$version cursor=${cursor ?: "first"}")
                     if (source.media == SearchMedia.COMIC) {
                         val page = comics.search(term, if (source == SearchSource.DOGE) Source.DOGE else Source.KUAIKAN, cursor)
                         SearchPage(page.comics.map { SearchEntry(comic = it) }, page.next)
@@ -98,6 +99,7 @@ internal class SearchModel : ViewModel() {
                 }
                 if (version == generation) {
                     val result = SearchResult(batch, ready = true)
+                    if (BuildConfig.DEBUG) android.util.Log.d("ACGTVSearch", "page_ready source=$source query_id=$version items=${batch.items.size} has_more=${batch.hasMore}")
                     saved[term to source] = result
                     while (saved.size > 8) saved.remove(saved.keys.first())
                     update(source, result)
