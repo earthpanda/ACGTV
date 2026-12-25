@@ -12,6 +12,8 @@ APK 使用同一仓库的 GitHub Release 下载地址，通过 OkDownload 下载
 
 首次安装包含更新功能的版本后，后续正式 Release 才能通过更新清单升级。发布前递增 `versionCode` 和 `versionName`，保留原签名；Release 标题、标签、APK 版本和清单版本应一致。保留更低版本且同包名、同签名的基线 APK，供真实升级验收。
 
+签名配置保存在仓库外，通过 Gradle 属性 `acgtvSigningProperties` 或环境变量 `ACGTV_SIGNING_PROPERTIES` 指向 properties 文件。该文件的 `storeFile` 指定签名文件，还可配置 `keyAlias`、`storePassword` 和 `keyPassword`。配置存在时 Debug 与 Release 共用该签名；缺少配置时禁止生成 Release。不要将签名文件或凭据提交到仓库。
+
 使用已经签名的 APK 生成清单：
 
 ```powershell

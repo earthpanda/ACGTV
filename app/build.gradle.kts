@@ -1,6 +1,14 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
+}
+
+val appSigningProperties = providers.gradleProperty("acgtvSigningProperties")
+    .orElse(providers.environmentVariable("ACGTV_SIGNING_PROPERTIES")).orNull?.let(::file)
+val appSigning = Properties().apply {
+    appSigningProperties?.takeIf { it.isFile }?.inputStream()?.use { load(it) }
 }
 
 android {
@@ -11,9 +19,25 @@ android {
         applicationId = "com.earthpanda.acgtv"
         minSdk = 23
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.1.1"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    signingConfigs {
+        if (appSigningProperties?.isFile == true) create("appRelease") {
+            initWith(signingConfigs.getByName("debug"))
+            storeFile = file(requireNotNull(appSigning.getProperty("storeFile")))
+            appSigning.getProperty("keyAlias")?.let { keyAlias = it }
+            appSigning.getProperty("storePassword")?.let { storePassword = it }
+            appSigning.getProperty("keyPassword")?.let { keyPassword = it }
+        }
+    }
+    buildTypes {
+        getByName("debug") { signingConfigs.findByName("appRelease")?.let { signingConfig = it } }
+        getByName("release") {
+            isMinifyEnabled = false
+            signingConfig = signingConfigs.findByName("appRelease")
+        }
     }
     compileOptions {
         isCoreLibraryDesugaringEnabled = true
@@ -22,6 +46,10 @@ android {
     }
 }
 kotlin { jvmToolchain(17) }
+
+tasks.matching { it.name == "packageRelease" }.configureEach {
+    doFirst { check(appSigningProperties?.isFile == true) { "Configure acgtvSigningProperties before creating a release APK." } }
+}
 
 dependencies {
     // jsoup uses Java APIs that need backporting on older Android versions.
