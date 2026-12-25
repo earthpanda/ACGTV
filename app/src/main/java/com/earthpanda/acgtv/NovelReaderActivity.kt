@@ -55,11 +55,9 @@ class NovelReaderActivity : TvActivity() {
     private lateinit var heading: TextView
     private lateinit var kicker: TextView
     private lateinit var progress: TextView
-    private lateinit var previous: TextView
-    private lateinit var next: TextView
     private lateinit var clock: TextView
     private lateinit var spinner: LoadingIndicator
-    private val repository = NovelRepository()
+    private val repository by lazy { NovelRepository(applicationContext) }
     private var detail: NovelDetail? = null
     private var chapter: NovelChapter? = null
     private var requested: NovelChapter? = null
@@ -124,14 +122,11 @@ class NovelReaderActivity : TvActivity() {
         content.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
         article.addView(content, LinearLayout.LayoutParams(-1, 0, 1f)); root.addView(article, LinearLayout.LayoutParams(-1, 0, 1f))
         val footer = FrameLayout(this).apply { setPadding(pt(90), 0, pt(90), 0) }
-        previous = ui.button("上一页") { turn(-1) }; footer.addView(previous, FrameLayout.LayoutParams(-2, pt(56), Gravity.START or Gravity.CENTER_VERTICAL))
         progress = ui.label("", 15f, ui.muted).apply { gravity = Gravity.CENTER }; footer.addView(progress, FrameLayout.LayoutParams(pt(600), -1, Gravity.CENTER))
-        val controls = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        controls.addView(ui.label("按左右键进行翻页\n按 MENU 键进行设置", 15f, ui.muted).apply {
+        val controls = ui.label("按左右键进行翻页\n按 MENU 键进行设置", 15f, ui.muted).apply {
             setSingleLine(false); maxLines = 2; gravity = Gravity.END or Gravity.CENTER_VERTICAL; setLineSpacing(pt(5).toFloat(), 1f)
-        }, LinearLayout.LayoutParams(pt(300), -1).apply { marginEnd = pt(24) })
-        next = ui.button("下一页") { turn(1) }; controls.addView(next, LinearLayout.LayoutParams(-2, pt(56)))
-        footer.addView(controls, FrameLayout.LayoutParams(-2, -1, Gravity.END))
+        }
+        footer.addView(controls, FrameLayout.LayoutParams(pt(300), -1, Gravity.END))
         root.addView(footer, LinearLayout.LayoutParams(-1, pt(85))); setContentView(root); applyTheme()
         content.addOnLayoutChangeListener { _, l, t, r, b, oldL, oldT, oldR, oldB -> if (r-l != oldR-oldL || b-t != oldB-oldT) paginate(anchor()) }
         val gestures = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
@@ -275,6 +270,11 @@ class NovelReaderActivity : TvActivity() {
             fun refresh(index: Int) { buttons.forEachIndexed { i, button -> button.isSelected = i == index; button.onFocusChangeListener?.onFocusChange(button, button.hasFocus()) } }
             buttons.forEachIndexed { index, button ->
                 button.setOnClickListener { choose(index); if (selected != null) refresh(index) }
+                button.setOnKeyListener { _, code, event ->
+                    if (event.action == KeyEvent.ACTION_DOWN && code in listOf(KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                        buttons[(index + if (code == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1).coerceIn(buttons.indices)].requestFocus(); true
+                    } else false
+                }
                 row.addView(button, LinearLayout.LayoutParams(0, pt(62), 1f).apply { if (index < buttons.lastIndex) marginEnd = pt(12) })
             }
             if (selected != null) refresh(selected)
@@ -333,7 +333,7 @@ class NovelReaderActivity : TvActivity() {
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (status.visibility == View.VISIBLE && status.isFocusable) status.performClick(); return true }
                 KeyEvent.KEYCODE_DPAD_UP -> return true
-                KeyEvent.KEYCODE_DPAD_DOWN -> { next.requestFocus(); return true }
+                KeyEvent.KEYCODE_DPAD_DOWN -> { content.requestFocus(); return true }
             }
         }
         return super.dispatchKeyEvent(event)

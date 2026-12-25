@@ -42,6 +42,7 @@ class MainActivity : TvActivity() {
     private var displayedPage: Page? = null
     private var searchSource = Source.DOGE
     private var shellReady = false
+    private var pageSwitching = false
     private lateinit var contentHost: FragmentContainerView
     private val currentPage get() = displayedPage?.let { supportFragmentManager.findFragmentByTag(it.name) as? TvPage }
 
@@ -88,12 +89,18 @@ class MainActivity : TvActivity() {
     }
 
     private fun selectPage(page: Page) {
+        if (pageSwitching) return
         if (selectedPage == page && displayedPage == page && contentHost.visibility == View.VISIBLE) return
         showPage(page)
     }
 
     private fun showPage(page: Page) {
-        if (supportFragmentManager.isStateSaved) return
+        if (supportFragmentManager.isStateSaved || pageSwitching) return
+        pageSwitching = true
+        try { switchPage(page) } finally { pageSwitching = false }
+    }
+
+    private fun switchPage(page: Page) {
         val started = android.os.SystemClock.elapsedRealtime()
         if (displayedPage != page) currentPage?.setPageActive(false)
         if (page == Page.KUAIKAN) searchSource = Source.KUAIKAN
@@ -120,6 +127,7 @@ class MainActivity : TvActivity() {
         contentHost.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
         contentHost.visibility = View.VISIBLE
         updateMenu()
+        if (menu.values.any { it.hasFocus() } && menu[page]?.hasFocus() != true) menu[page]?.requestFocus()
         if (BuildConfig.DEBUG) android.util.Log.d("ACGTVPerf", "page_selected page=$selectedPage fragment=${target.javaClass.simpleName} switch_ms=${android.os.SystemClock.elapsedRealtime() - started}")
     }
 

@@ -99,6 +99,11 @@ open class ContentFragment : Fragment(), TvPage {
     private fun catalogFocusKey(screen: Screen.Catalog) = "${screen.source}:${screen.recent}:${screen.keyword.orEmpty()}"
     private var catalogPosition = 0
     private var chapterPosition = 0
+    private var detailFavorite: TextView? = null
+    private var detailOrder: TextView? = null
+    private var detailActionButtons: List<TextView> = emptyList()
+    private var comicFavoriteSaving = false
+    private var comicFavoriteRequest = 0
     private var chapterNewestFirst = true
     private var restoreCatalogFocus = false
     private var activeQueryId = -1L
@@ -238,6 +243,34 @@ open class ContentFragment : Fragment(), TvPage {
 
     override fun handleKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) focusVersion++
+        if (event.action == KeyEvent.ACTION_DOWN && model.state.value.screen is Screen.Detail) {
+            val action = detailActionButtons.indexOfFirst { it.hasFocus() }
+            val order = detailOrder
+            if (action >= 0) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        detailActionButtons[(action + if (event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT) -1 else 1).coerceIn(detailActionButtons.indices)].requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> return true
+                    KeyEvent.KEYCODE_DPAD_DOWN -> { if (order?.visibility == View.VISIBLE) order.requestFocus(); return true }
+                }
+            } else if (order?.hasFocus() == true) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT -> return true
+                    KeyEvent.KEYCODE_DPAD_UP -> { detailActionButtons.lastOrNull()?.requestFocus(); return true }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        val size = (model.state.value.screen as? Screen.Detail)?.detail?.chapters?.size ?: 0
+                        if (size > 0) { chapterPosition = (CHAPTER_COLUMNS - 1).coerceAtMost(size - 1); restoreChapterFocus() }
+                        return true
+                    }
+                }
+            } else if (event.keyCode == KeyEvent.KEYCODE_DPAD_UP && chapterGrid?.hasFocus() == true &&
+                chapterGrid?.let { chapterAdapter?.focusedRow(it) } == 0) {
+                releaseNavigation(); chapterGrid?.stopScroll()
+                order?.requestFocus(); return true
+            }
+        }
         if (event.action == KeyEvent.ACTION_UP && event.keyCode in listOf(
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
                 KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT)) {
@@ -395,13 +428,21 @@ open class ContentFragment : Fragment(), TvPage {
             null -> "empty"
         }
         if (key != layoutKey) {
+            val retainedControl = if (screen is Screen.Detail && layoutKey?.startsWith("detail:${screen.detail.comic.source}:${screen.detail.comic.id}:") == true) {
+                when {
+                    detailFavorite?.hasFocus() == true -> "favorite"
+                    detailOrder?.hasFocus() == true -> "order"
+                    else -> detailActionButtons.indexOfFirst { it.hasFocus() }.takeIf { it >= 0 }?.let { "action:$it" }
+                }
+            } else null
+            focusVersion++
             clearContent()
             layoutKey = key
             when (screen) {
                 is Screen.Catalog -> if (screen.keyword == null) buildCatalog() else buildSearch(screen.keyword)
                 Screen.SearchStart -> buildSearch(null)
                 is Screen.Placeholder -> buildPlaceholder(screen.section)
-                is Screen.Detail -> buildDetail(screen.detail, screen.ready)
+                is Screen.Detail -> buildDetail(screen.detail, screen.ready, retainedControl)
                 is Screen.Reader -> buildReader(screen)
                 null -> Unit
             }
@@ -445,6 +486,7 @@ open class ContentFragment : Fragment(), TvPage {
         listHeading = null; searchInput = null; searchHint = null
         catalogFooter = null; overlay = null; overlayText = null; overlayLoading = null; overlayRetry = null
         readerGrid = null; readerUpdateRunner = null; readerUpdatePending = false; readerHeading = null; readerModeButton = null; readerRestorePending = false
+        detailFavorite = null; detailOrder = null; detailActionButtons = emptyList()
         pane.isFocusableInTouchMode = false; pane.isFocusable = false
     }
 
@@ -720,7 +762,7 @@ open class ContentFragment : Fragment(), TvPage {
         column.addView(label(message, 23f, 0xFF9DA4AE.toInt()), LinearLayout.LayoutParams(-1, pt(80)))
     }
 
-    private fun buildDetail(detail: ComicDetail, ready: Boolean) {
+    private fun buildDetail(detail: ComicDetail, ready: Boolean, retainedControl: String? = null) {
         val layout = LinearLayout(requireContext()).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(pt(72), pt(45), pt(60), pt(36))
@@ -745,13 +787,19 @@ open class ContentFragment : Fragment(), TvPage {
         column.addView(label(if (ready) "${detail.comic.source.label} · ${detail.chapters.size} 项章节" else detail.comic.source.label, 20f, 0xFF929AA8.toInt()), LinearLayout.LayoutParams(-1, pt(46)))
         val store = ComicStore(requireContext())
         val actions = LinearLayout(requireContext()).apply { gravity = Gravity.CENTER_VERTICAL }
-        val favorite = button("加入收藏") {}.apply { isEnabled = false }
-        viewLifecycleOwner.lifecycleScope.launch { favorite.text = if (store.isFavorite(detail.comic)) "取消收藏" else "加入收藏"; favorite.isEnabled = true }
+        val favorite = button("加入收藏") {}
+        detailFavorite = favorite
+        val favoriteQuery = ++comicFavoriteRequest
+        viewLifecycleOwner.lifecycleScope.launch {
+            val selected = store.isFavorite(detail.comic)
+            if (favoriteQuery == comicFavoriteRequest) favorite.text = if (selected) "取消收藏" else "加入收藏"
+        }
         favorite.setOnClickListener {
-            favorite.isEnabled = false
+            if (comicFavoriteSaving) return@setOnClickListener
+            comicFavoriteSaving = true; comicFavoriteRequest++
             viewLifecycleOwner.lifecycleScope.launch {
                 try { favorite.text = if (store.toggle(detail.comic)) "取消收藏" else "加入收藏" }
-                finally { favorite.isEnabled = true }
+                finally { comicFavoriteSaving = false }
             }
         }
         actions.addView(favorite, LinearLayout.LayoutParams(-2, pt(52)))
@@ -761,27 +809,24 @@ open class ContentFragment : Fragment(), TvPage {
                 model.read(detail.chapters.firstOrNull { it.id == chapter } ?: detail.chapters.first())
             }
         }, LinearLayout.LayoutParams(-2, pt(52)).apply { marginStart = pt(16) })
+        detailActionButtons = (0 until actions.childCount).map { actions.getChildAt(it) as TextView }
         column.addView(actions, LinearLayout.LayoutParams(-1, pt(64)))
         val latestChapters = ChapterDirectoryPolicy.newestFirst(detail.chapters, oldestFirst = detail.comic.source == Source.KUAIKAN)
         val directoryHeading = LinearLayout(requireContext()).apply { gravity = Gravity.CENTER_VERTICAL }
         directoryHeading.addView(label("章节目录", 27f, Color.WHITE).apply { typeface = Typeface.DEFAULT_BOLD }, LinearLayout.LayoutParams(0, -1, 1f))
-        val order = button("正序 / 倒序") {}.apply {
-            isEnabled = ready && detail.chapters.isNotEmpty()
+        val order = button(if (chapterNewestFirst) "倒序" else "正序") {}.apply {
+            visibility = if (ready && detail.chapters.isNotEmpty()) View.VISIBLE else View.INVISIBLE
             contentDescription = if (chapterNewestFirst) "当前倒序，切换为正序" else "当前正序，切换为倒序"
         }
+        detailOrder = order
         order.setOnClickListener {
             chapterNewestFirst = !chapterNewestFirst
+            order.text = if (chapterNewestFirst) "倒序" else "正序"
             order.contentDescription = if (chapterNewestFirst) "当前倒序，切换为正序" else "当前正序，切换为倒序"
             focusVersion++; releaseNavigation(); chapterGrid?.stopScroll(); chapterPosition = 0
             chapterAdapter?.submit(if (chapterNewestFirst) latestChapters else latestChapters.asReversed())
             chapterGrid?.setSelectedPosition(0)
             scheduleChapterPrewarm()
-        }
-        order.setOnKeyListener { _, key, event ->
-            if (key == KeyEvent.KEYCODE_DPAD_DOWN && event.action == KeyEvent.ACTION_DOWN && chapterAdapter != null) {
-                chapterPosition = (CHAPTER_COLUMNS - 1).coerceAtMost(detail.chapters.lastIndex)
-                restoreChapterFocus(); true
-            } else false
         }
         directoryHeading.addView(order, LinearLayout.LayoutParams(-2, pt(52)))
         column.addView(directoryHeading, LinearLayout.LayoutParams(-1, pt(62)))
@@ -790,6 +835,7 @@ open class ContentFragment : Fragment(), TvPage {
         if (detail.chapters.isEmpty()) {
             if (ready) chapterArea.addView(label("暂无章节", 22f, 0xFF9DA4AE.toInt()), FrameLayout.LayoutParams(-1, pt(60)))
             addOverlay(chapterArea)
+            if (!ready || retainedControl != null) favorite.requestFocus()
             return
         }
         val directory = if (chapterNewestFirst) latestChapters else latestChapters.asReversed()
@@ -828,7 +874,12 @@ open class ContentFragment : Fragment(), TvPage {
         }
         chapterArea.addView(list, FrameLayout.LayoutParams(-1, -1))
         chapterPosition = chapterPosition.coerceIn(0, detail.chapters.lastIndex)
-        restoreChapterFocus()
+        when {
+            retainedControl == "favorite" -> favorite.requestFocus()
+            retainedControl == "order" -> order.requestFocus()
+            retainedControl?.startsWith("action:") == true -> detailActionButtons.getOrNull(retainedControl.substringAfter(':').toIntOrNull() ?: 0)?.requestFocus()
+            else -> restoreChapterFocus()
+        }
         scheduleChapterPrewarm()
         addOverlay(chapterArea)
     }
@@ -1099,6 +1150,10 @@ open class ContentFragment : Fragment(), TvPage {
         list.scrollToPosition(position / CHAPTER_COLUMNS)
         fun attempt(remaining: Int) {
             if (!pageActive || focusVersion != version || chapterGrid !== list || model.state.value.screen !is Screen.Detail) return
+            if (list.isComputingLayout || list.isLayoutRequested || list.hasPendingAdapterUpdates()) {
+                if (remaining > 0) list.postOnAnimationDelayed({ attempt(remaining - 1) }, 32L)
+                return
+            }
             if (currentAdapter.focusChapter(list, position)) return
             if (remaining > 0) list.postOnAnimationDelayed({ attempt(remaining - 1) }, 32L)
         }

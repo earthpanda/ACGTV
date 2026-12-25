@@ -81,7 +81,7 @@ class SearchFragment : Fragment(), TvPage {
             setTextSize(android.util.TypedValue.COMPLEX_UNIT_PT, 22f); setPadding(ui.pt(23), 0, ui.pt(23), 0)
             disableDefaultFocusHighlight()
             fun style() { background = ui.shape(0xFF202735.toInt(), 12, android.graphics.Color.WHITE.takeIf { hasFocus() }) }
-            setOnFocusChangeListener { _, _ -> style() }; style(); setText(draft)
+            setOnFocusChangeListener { _, focused -> style(); if (focused) setSelection(text.length) }; style(); setText(draft)
             setOnEditorActionListener { _, action, event ->
                 if (action == EditorInfo.IME_ACTION_SEARCH || event?.keyCode == KeyEvent.KEYCODE_ENTER && event.action == KeyEvent.ACTION_DOWN) { submit(); true } else false
             }
@@ -104,7 +104,7 @@ class SearchFragment : Fragment(), TvPage {
             val selected = SearchMedia.valueOf(item.id)
             mediaAdapter?.let { if (it.selected != item.id) { it.selected = item.id; it.refresh(media); mediaLoader?.select(selected) } }
             if (immediate) mediaLoader?.flush()
-        }, { mediaLoader?.flush(); if (model.state.value.hasSourceChoices) focusSourceTab() else focusResults() }, ::sidebar, underlined = true, up = { input?.requestFocus() })
+        }, { mediaLoader?.flush(); if (model.state.value.hasSourceChoices) focusSourceTab() else focusResults() }, ::sidebar, underlined = true, up = { input?.requestFocus() }, allowLeftExit = true)
         mediaList = media; mediaAdapter = mediaTabs; media.adapter = mediaTabs
         header.addView(media, LinearLayout.LayoutParams(-1, ui.pt(68)).apply { topMargin = ui.pt(8); bottomMargin = ui.pt(8) })
         header.addView(View(requireContext()).apply { setBackgroundColor(0xFF29303A.toInt()) }, LinearLayout.LayoutParams(-1, ui.pt(1).coerceAtLeast(1)))
@@ -158,8 +158,8 @@ class SearchFragment : Fragment(), TvPage {
         return root
     }
     private fun tabList() = RecyclerView(requireContext()).apply {
-        layoutManager = LinearLayoutManager(requireContext(), RecyclerView.HORIZONTAL, false)
-        itemAnimator = null; setHasFixedSize(true); setPadding(ui.pt(5), ui.pt(5), ui.pt(20), ui.pt(5))
+        layoutManager = TabLayoutManager(requireContext())
+        itemAnimator = null; setHasFixedSize(true); setPadding(ui.pt(5), ui.pt(5), ui.pt(5), ui.pt(5))
     }
     override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
         viewLifecycleOwner.lifecycleScope.launch { viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) { model.state.collect { if (active) render(it) } } }

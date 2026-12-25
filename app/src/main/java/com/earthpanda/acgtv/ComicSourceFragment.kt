@@ -101,7 +101,7 @@ open class ComicSourceFragment : Fragment(), TvPage {
         gravity = Gravity.CENTER; setSingleLine(true)
         isFocusable = true; isClickable = true; disableDefaultFocusHighlight()
         setPadding(pt(20), 0, pt(20), 0)
-        layoutParams = LinearLayout.LayoutParams(-2, pt(50)).apply { marginEnd = pt(14) }
+        layoutParams = LinearLayout.LayoutParams(-2, pt(50)).apply { marginEnd = pt(if (isRecent) 0 else 14) }
         setOnFocusChangeListener { _, focused ->
             if (focused && recent != isRecent) selectCatalog(isRecent)
             updateTabs()
@@ -113,7 +113,9 @@ open class ComicSourceFragment : Fragment(), TvPage {
                 code == KeyEvent.KEYCODE_DPAD_LEFT && !isRecent -> {
                     (activity as? MainActivity)?.focusSidebar(); true
                 }
-                code == KeyEvent.KEYCODE_DPAD_DOWN || (code == KeyEvent.KEYCODE_DPAD_RIGHT && isRecent) -> {
+                code == KeyEvent.KEYCODE_DPAD_LEFT -> { hotTab?.requestFocus(); true }
+                code == KeyEvent.KEYCODE_DPAD_RIGHT -> { if (!isRecent) recentTab?.requestFocus(); true }
+                code == KeyEvent.KEYCODE_DPAD_DOWN -> {
                     focusContent(); true
                 }
                 else -> false

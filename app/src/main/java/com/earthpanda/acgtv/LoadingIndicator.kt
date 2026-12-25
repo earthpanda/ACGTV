@@ -4,7 +4,6 @@ import android.animation.ObjectAnimator
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
-import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
@@ -21,7 +20,7 @@ internal class LoadingIndicator(
     private var ready = false
     private val ring = object : View(context) {
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.rgb(50, 131, 245)
+            color = 0xFFC2D0FF.toInt()
             style = Paint.Style.STROKE
             strokeCap = Paint.Cap.ROUND
         }

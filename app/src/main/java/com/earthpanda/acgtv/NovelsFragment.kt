@@ -116,16 +116,18 @@ open class NovelsFragment : Fragment(), TvPage {
         val options = LinearLayout(requireContext()).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         this.options = options
         val categoryList = RecyclerView(requireContext()).apply {
-            layoutManager = LinearLayoutManager(requireContext(), RecyclerView.HORIZONTAL, false).apply { initialPrefetchItemCount = 4 }
+            layoutManager = TabLayoutManager(requireContext()).apply { initialPrefetchItemCount = 4 }
             setHasFixedSize(true); itemAnimator = null; clipToPadding = false; clipChildren = false
-            setPadding(ui.pt(5), ui.pt(5), ui.pt(20), ui.pt(5))
+            setPadding(ui.pt(5), ui.pt(5), ui.pt(5), ui.pt(5))
             background = ui.shape(0xFF1D222D.toInt(), 14)
         }
         typeAdapter = NovelTypeAdapter(ui, novelSource.categories, { category, immediate -> select(desired.copy(category = category.id, keyword = ""), immediate) }, ::focusContent, { (activity as? MainActivity)?.focusSidebar() })
         categoryList.adapter = typeAdapter
         types = categoryList
         typeLayout?.let { categoryList.layoutManager?.onRestoreInstanceState(it) }
-        options.addView(categoryList, LinearLayout.LayoutParams(0, ui.pt(61), 1f))
+        val categoryArea = FrameLayout(requireContext())
+        categoryArea.addView(categoryList, FrameLayout.LayoutParams(-2, ui.pt(61), Gravity.START))
+        options.addView(categoryArea, LinearLayout.LayoutParams(0, ui.pt(61), 1f))
         options.setPadding(0, ui.pt(5), 0, ui.pt(4))
         options.addView(ui.label("简体 · 原创轻小说", 16f, ui.muted), LinearLayout.LayoutParams(-2, -2).apply { marginStart = ui.pt(28) })
         header.addView(options); root.addView(header)

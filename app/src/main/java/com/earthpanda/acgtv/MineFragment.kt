@@ -72,16 +72,16 @@ class MineFragment : Fragment(), TvPage {
         fun tabRow(items: List<NovelCategory>, initial: String, choose: (String) -> Unit): RecyclerView {
             val mediaRow = tabs.isEmpty()
             val list = RecyclerView(requireContext()).apply {
-                layoutManager = LinearLayoutManager(requireContext(), RecyclerView.HORIZONTAL, false)
+                layoutManager = TabLayoutManager(requireContext())
                 itemAnimator = null; setHasFixedSize(true)
-                setPadding(ui.pt(5), ui.pt(5), ui.pt(20), ui.pt(5))
+                setPadding(ui.pt(5), ui.pt(5), ui.pt(5), ui.pt(5))
                 if (!mediaRow) background = ui.shape(0xFF1D222D.toInt(), 14)
             }
             val adapter = NovelTypeAdapter(ui, items, { item, immediate ->
                 if (item.id != (list.adapter as NovelTypeAdapter).selected) choose(item.id)
                 if (immediate) loader?.flush()
             }, { if (mediaRow) focusTab() else focusContent() }, ::sidebar,
-                underlined = mediaRow, up = if (mediaRow) null else ({ focusMediaTab() })).apply { selected = initial }
+                underlined = mediaRow, up = if (mediaRow) null else ({ focusMediaTab() }), allowLeftExit = mediaRow).apply { selected = initial }
             list.adapter = adapter; tabs.add(list to adapter)
             return list
         }
