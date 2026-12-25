@@ -54,6 +54,7 @@ class HomeFeedPolicyTest {
     @Test fun fetchAndRotationHaveOneTwoHourWindow() {
         assertEquals(7_200_000L, HomeFeedPolicy.REFRESH_MS)
         assertEquals(HomeFeedPolicy.REFRESH_MS, HomeFeedPolicy.ROTATION_MS)
+        assertEquals(290, HomeFeedPolicy.SNAPSHOT_TTL_SECONDS)
     }
     @Test fun latestHistoriesLeadAlternatingRecommendations() {
         val keys = HomeFeedPolicy.arrange(pool, emptySet(), 42, "work-2", "work-3")

@@ -18,7 +18,7 @@ internal object HomeSnapshot {
         val target = "${context.packageName}/.HomeActionActivity"
         val snapshot = JSONObject().put("protocolMajor", 1).put("snapshotId", edition?.let { "feed-${homeHash(it.presentationIdentity).take(20)}" } ?: "preparing")
             .put("title", "今晚，读点喜欢的。").put("privacy", if (edition?.resumeKeys?.isNotEmpty() == true) "personal" else "public")
-            .put("ttlSeconds", 5).put("template", "media_row").put("items", JSONArray())
+            .put("ttlSeconds", HomeFeedPolicy.SNAPSHOT_TTL_SECONDS).put("template", "media_row").put("items", JSONArray())
         if (edition == null) return snapshot
         val width = request.getInt("layoutWidthDp"); val height = request.getInt("layoutHeightDp")
         if (request.getInt("layout") >= 1 && width >= 600 && height >= 190) {

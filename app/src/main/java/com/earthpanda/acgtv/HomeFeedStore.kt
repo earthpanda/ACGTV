@@ -194,7 +194,7 @@ internal class HomeFeedStore private constructor(private val app: Context) {
             .put("chapter", next.chapter.orEmpty()).put("resumeKeys", JSONArray(next.resumeKeys.toList())).put("works", JSONArray(next.works.map { it.json() })))
         published = next
         prefs.edit().putInt("selectionSchema", 4).apply()
-        if (old == null) listeners.forEach { it() }
+        if (next.presentationIdentity != old?.presentationIdentity) listeners.forEach { it() }
         val keep = next.works.map { imageFile(it).name }.toSet()
         coverDirectory.listFiles()?.filter { it.name !in keep }?.sortedByDescending { it.lastModified() }?.drop(20)?.forEach { it.delete() }
     }

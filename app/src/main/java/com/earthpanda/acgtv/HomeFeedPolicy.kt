@@ -8,6 +8,7 @@ internal object HomeFeedPolicy {
     const val ROTATION_MS = 2 * 60 * 60_000L
     const val REFRESH_MS = 2 * 60 * 60_000L
     const val RETRY_MS = 2 * 60_000L
+    const val SNAPSHOT_TTL_SECONDS = 290
 
     fun select(pool: List<HomeCandidate>, previous: Set<String>, seed: Long, count: Int = 4): List<String> {
         val unique = pool.distinctBy { it.title.lowercase().filter(Char::isLetterOrDigit) }.toMutableList()
