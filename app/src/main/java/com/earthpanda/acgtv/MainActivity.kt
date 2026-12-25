@@ -23,7 +23,6 @@ class MainActivity : TvActivity() {
         KUAIKAN("快看漫画", R.drawable.nav_grid),
         DOGE("漫画狗", R.drawable.nav_layers),
         LINOVEL("轻之文库", R.drawable.nav_book),
-        KANA("不可能的世界", R.drawable.nav_planet),
         MINE("我的书架", R.drawable.nav_bookmark),
         SETTINGS("设置", R.drawable.nav_settings);
 
@@ -32,7 +31,6 @@ class MainActivity : TvActivity() {
             KUAIKAN -> KuaikanComicsFragment()
             DOGE -> DogeComicsFragment()
             LINOVEL -> LinovelNovelsFragment()
-            KANA -> KanaNovelsFragment()
             MINE -> MineFragment()
             SETTINGS -> SettingsFragment()
         }
@@ -58,7 +56,7 @@ class MainActivity : TvActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (currentPage?.handleBack() == true) return
-                if (selectedPage !in listOf(Page.DOGE, Page.KUAIKAN, Page.LINOVEL, Page.KANA)) {
+                if (selectedPage !in listOf(Page.DOGE, Page.KUAIKAN, Page.LINOVEL)) {
                     val target = if (searchSource == Source.KUAIKAN) Page.KUAIKAN else Page.DOGE
                     showPage(target)
                     focusSidebar()
@@ -83,7 +81,7 @@ class MainActivity : TvActivity() {
 
     fun focusSidebar() { menu[selectedPage]?.requestFocus() }
     fun discover(novels: Boolean) {
-        val page = if (novels) recentPages.lastOrNull { it == Page.LINOVEL || it == Page.KANA } ?: Page.LINOVEL
+        val page = if (novels) Page.LINOVEL
             else if (searchSource == Source.KUAIKAN) Page.KUAIKAN else Page.DOGE
         selectPage(page)
         currentPage?.focusContent()
@@ -107,6 +105,7 @@ class MainActivity : TvActivity() {
         recentPages.addLast(page)
         val transaction = supportFragmentManager.beginTransaction().setReorderingAllowed(true)
         for (fragment in supportFragmentManager.fragments) {
+            if (fragment.tag == "KANA") { transaction.remove(fragment); continue }
             if (fragment === target) continue
             if (!fragment.isDetached) {
                 transaction.hide(fragment).setMaxLifecycle(fragment, Lifecycle.State.STARTED)

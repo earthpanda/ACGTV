@@ -12,7 +12,7 @@ import kotlinx.coroutines.delay
 internal enum class SearchMedia { COMIC, NOVEL }
 internal enum class SearchSource(val label: String, val media: SearchMedia) {
     DOGE("漫画狗", SearchMedia.COMIC), KUAIKAN("快看漫画", SearchMedia.COMIC),
-    LINOVEL("轻之文库", SearchMedia.NOVEL), KANA("不可能的世界", SearchMedia.NOVEL);
+    LINOVEL("轻之文库", SearchMedia.NOVEL);
     companion object { fun forMedia(media: SearchMedia) = entries.filter { it.media == media } }
 }
 internal data class SearchEntry(val comic: Comic? = null, val novel: NovelBook? = null) {
@@ -53,6 +53,7 @@ internal data class SearchResult(val batch: SearchBatch = SearchBatch(), val loa
 internal data class SearchState(val keyword: String = "", val media: SearchMedia = SearchMedia.COMIC,
     val source: SearchSource = SearchSource.DOGE, val results: Map<SearchSource, SearchResult> = emptyMap()) {
     val result get() = results[source] ?: SearchResult()
+    val hasSourceChoices get() = SearchSource.forMedia(media).size > 1
 }
 
 internal class SearchModel : ViewModel() {
@@ -93,7 +94,7 @@ internal class SearchModel : ViewModel() {
                         val page = comics.search(term, if (source == SearchSource.DOGE) Source.DOGE else Source.KUAIKAN, cursor)
                         SearchPage(page.comics.map { SearchEntry(comic = it) }, page.next)
                     } else {
-                        val page = novels.list(if (source == SearchSource.LINOVEL) NovelSource.LINOVEL else NovelSource.KANA, page = cursor?.toIntOrNull() ?: 1, keyword = term)
+                        val page = novels.list(NovelSource.LINOVEL, page = cursor?.toIntOrNull() ?: 1, keyword = term)
                         SearchPage(page.books.map { SearchEntry(novel = it) }, page.next?.toString())
                     }
                 }

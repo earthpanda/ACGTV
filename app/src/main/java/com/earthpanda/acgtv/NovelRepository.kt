@@ -33,6 +33,7 @@ import kotlin.coroutines.resumeWithException
 enum class NovelSource(val label: String, val base: String) {
     LINOVEL("轻之文库", "https://www.linovel.net"),
     KANA("不可能的世界", "https://www.8kana.com");
+    val enabled get() = this == LINOVEL
     fun bookUrl(id: String) = "$base/book/$id.html"
     val categories: List<NovelCategory> get() = if (this == LINOVEL) listOf(
         NovelCategory("-1", "全部"), NovelCategory("1", "幻想"), NovelCategory("2", "战斗"), NovelCategory("3", "恋爱"),
@@ -198,6 +199,7 @@ class NovelRepository {
         private var searchResumeAt = 0L
     }
     suspend fun list(source: NovelSource, recent: Boolean = false, page: Int = 1, keyword: String = "", category: String = source.categories.first().id): NovelPage = withContext(Dispatchers.IO) {
+        if (!source.enabled) throw IOException("该来源已移除")
         val kind = source.categories.firstOrNull { it.id == category } ?: source.categories.first()
         val url = if (source == NovelSource.LINOVEL) {
             if (keyword.isBlank()) "${source.base}/cat/${kind.id}.html?sort=${if (recent) "updates" else "hot"}&page=$page"
@@ -227,10 +229,10 @@ class NovelRepository {
         if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "catalog source=$source category=${kind.id} page=$page books=${pageResult.books.size} chars=${html.length} network_ms=${fetched-started} parse_ms=${SystemClock.elapsedRealtime()-fetched} parse_cpu_ms=${SystemClock.currentThreadTimeMillis()-parseCpu} elapsed_ms=${SystemClock.elapsedRealtime()-started} ${timing?.summary()}")
         pageResult
     }
-    suspend fun detail(book: NovelBook): NovelDetail = details.get(book.key) ?: withContext(Dispatchers.IO) {
+    suspend fun detail(book: NovelBook): NovelDetail = if (!book.source.enabled) throw IOException("该来源已移除") else details.get(book.key) ?: withContext(Dispatchers.IO) {
         NovelParser.detail(book, fetch(Request.Builder().url(book.source.bookUrl(book.id)).build())).also { details.put(book.key, it) }
     }
-    suspend fun content(book: NovelBook, chapter: NovelChapter): NovelContent = chapters.get(chapter.url) ?: withContext(Dispatchers.IO) {
+    suspend fun content(book: NovelBook, chapter: NovelChapter): NovelContent = if (!book.source.enabled) throw IOException("该来源已移除") else chapters.get(chapter.url) ?: withContext(Dispatchers.IO) {
         if (chapter.restricted) return@withContext NovelContent(emptyList(), "本章节需要登录或付费，请前往原站查看权限")
         if (!chapter.url.startsWith(book.source.base + "/")) throw IOException("无效的章节地址")
         if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "chapter_request source=${book.source} token=${chapter.url.hashCode()}")

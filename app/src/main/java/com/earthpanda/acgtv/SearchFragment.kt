@@ -41,7 +41,7 @@ class SearchFragment : Fragment(), TvPage {
     private var mediaAdapter: NovelTypeAdapter? = null
     private var sourceList: RecyclerView? = null
     private var sourceAdapter: NovelTypeAdapter? = null
-    private var heading: TextView? = null
+    private var sourceFilters: View? = null
     private var grid: VerticalGridView? = null
     private var posters: PosterGridAdapter<SearchEntry>? = null
     private var footer: CatalogFooterAdapter? = null
@@ -62,6 +62,7 @@ class SearchFragment : Fragment(), TvPage {
     private var imagesPaused = false
     private val pagination = PaginationTrigger()
     private var draft = ""
+    private var pendingResultsKey: String? = null
     private val covers = Runnable { loadCovers() }
     private var mediaLoader: DeferredTabLoader<SearchMedia>? = null
 
@@ -103,12 +104,12 @@ class SearchFragment : Fragment(), TvPage {
             val selected = SearchMedia.valueOf(item.id)
             mediaAdapter?.let { if (it.selected != item.id) { it.selected = item.id; it.refresh(media); mediaLoader?.select(selected) } }
             if (immediate) mediaLoader?.flush()
-        }, { mediaLoader?.flush(); focusSourceTab() }, ::sidebar, underlined = true, up = { input?.requestFocus() })
+        }, { mediaLoader?.flush(); if (model.state.value.hasSourceChoices) focusSourceTab() else focusResults() }, ::sidebar, underlined = true, up = { input?.requestFocus() })
         mediaList = media; mediaAdapter = mediaTabs; media.adapter = mediaTabs
         header.addView(media, LinearLayout.LayoutParams(-1, ui.pt(68)).apply { topMargin = ui.pt(8); bottomMargin = ui.pt(8) })
         header.addView(View(requireContext()).apply { setBackgroundColor(0xFF29303A.toInt()) }, LinearLayout.LayoutParams(-1, ui.pt(1).coerceAtLeast(1)))
-        val filters = LinearLayout(requireContext()).apply { gravity = Gravity.CENTER_VERTICAL }
-        heading = ui.label("寻找一个好故事", 25f).also { filters.addView(it, LinearLayout.LayoutParams(0, -2, 1f)) }
+        val filters = LinearLayout(requireContext()).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+        sourceFilters = filters
         val sources = tabList().apply { background = ui.shape(0xFF1D222D.toInt(), 14) }
         sourceList = sources; filters.addView(sources, LinearLayout.LayoutParams(-2, ui.pt(61)))
         header.addView(filters, LinearLayout.LayoutParams(-1, ui.pt(76)).apply { topMargin = ui.pt(12) })
@@ -175,6 +176,7 @@ class SearchFragment : Fragment(), TvPage {
         val key = "${state.keyword}:${state.source}"
         val changed = key != shownKey
         if (changed) {
+            pendingResultsKey = null
             pagination.cancel()
             savePosition(); shownKey = key; focusVersion++; navigation.clear(); intended = null
             selectedIndex = positions[key]?.second ?: 0; preferredColumn = selectedIndex % COMIC_COLUMNS
@@ -188,7 +190,8 @@ class SearchFragment : Fragment(), TvPage {
         }
         mediaAdapter?.let { it.selected = state.media.name; mediaList?.let(it::refresh) }
         sourceAdapter?.let { it.selected = state.source.name; sourceList?.let(it::refresh) }
-        heading?.text = if (state.keyword.isBlank()) "寻找一个好故事" else "搜索结果 · ${state.source.label}"
+        sourceList?.visibility = if (state.hasSourceChoices) View.VISIBLE else View.GONE
+        sourceFilters?.visibility = if (state.hasSourceChoices) View.VISIBLE else View.GONE
         val result = state.result
         val hasItems = result.batch.items.isNotEmpty()
         val oldCount = entries.size
@@ -201,6 +204,9 @@ class SearchFragment : Fragment(), TvPage {
             if (changed) positions[key]?.first?.let { list.layoutManager?.onRestoreInstanceState(it) }
             else scroll?.let { list.layoutManager?.onRestoreInstanceState(it) }
             if ((changed || contentChanged) && list.hasFocus() && version == focusVersion && !navigation.isHeld && entries.isNotEmpty()) moveTo(selectedIndex.coerceIn(entries.indices), false)
+            if (pendingResultsKey == key && active && isResumed && entries.isNotEmpty()) {
+                pendingResultsKey = null; moveTo(selectedIndex.coerceIn(entries.indices), false)
+            }
             scheduleCovers()
         }
         val error = result.error?.let { if (result.retrySeconds > 0) "$it（${result.retrySeconds} 秒后可重试）" else it }
@@ -209,13 +215,18 @@ class SearchFragment : Fragment(), TvPage {
         spinner?.visibility = if (result.loading && !hasItems) View.VISIBLE else View.GONE
         empty?.visibility = if (hasItems || result.loading) View.GONE else View.VISIBLE
         message?.text = when { state.keyword.isBlank() -> "从一个好故事开始"; result.error != null -> "这个来源暂时搜索失败"; else -> "没有找到相关作品" }
-        hint?.text = when { state.keyword.isBlank() -> "输入书名或作者，选择漫画或小说。"; result.error != null -> error; else -> "试试其他关键词，或切换另一个来源。" }
+        hint?.text = when { state.keyword.isBlank() -> "输入书名或作者，选择漫画或小说。"; result.error != null -> error; state.hasSourceChoices -> "试试其他关键词，或切换另一个来源。"; else -> "试试其他关键词。" }
         retry?.visibility = if (result.error != null) View.VISIBLE else View.GONE
         retry?.text = if (result.retrySeconds > 0) "${result.retrySeconds} 秒后可重试" else "重试"
         retry?.isEnabled = result.retrySeconds == 0L
+        if (pendingResultsKey == key && !result.loading && entries.isEmpty()) {
+            pendingResultsKey = null
+            if (result.error != null) retry?.requestFocus()
+        }
     }
     private fun savePosition() { if (shownKey.isNotEmpty()) grid?.let { positions[shownKey] = it.layoutManager?.onSaveInstanceState() to selectedIndex } }
     private fun leaveResults() {
+        pendingResultsKey = null
         focusVersion++; intended = null; pagination.cancel(); navigation.clear(); grid?.stopScroll()
         grid?.let { posters?.clearFocusVisuals(it) }; scheduleCovers()
     }
@@ -234,8 +245,12 @@ class SearchFragment : Fragment(), TvPage {
         }
     }
     private fun focusMediaTab() = focusTab(mediaList, mediaAdapter)
-    private fun focusSourceTab() = focusTab(sourceList, sourceAdapter)
-    private fun focusResults() { if (entries.isNotEmpty()) { model.select(model.state.value.source); moveTo(selectedIndex.coerceIn(entries.indices), false) } else if (retry?.visibility == View.VISIBLE) retry?.requestFocus() }
+    private fun focusSourceTab() { if (model.state.value.hasSourceChoices) focusTab(sourceList, sourceAdapter) else focusMediaTab() }
+    private fun focusResults() {
+        if (entries.isNotEmpty()) { model.select(model.state.value.source); moveTo(selectedIndex.coerceIn(entries.indices), false) }
+        else if (retry?.visibility == View.VISIBLE) retry?.requestFocus()
+        else if (model.state.value.result.loading) pendingResultsKey = shownKey
+    }
     private fun requestMore() {
         val list = grid ?: return
         val result = model.state.value.result
@@ -279,6 +294,7 @@ class SearchFragment : Fragment(), TvPage {
     }
     override fun focusContent() { input?.requestFocus() }
     override fun handleKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) pendingResultsKey = null
         if (event.action == KeyEvent.ACTION_DOWN && grid?.hasFocus() == true) {
             if (navigation.isReversing(event)) {
                 focusVersion++
@@ -299,16 +315,16 @@ class SearchFragment : Fragment(), TvPage {
     override fun setPageActive(active: Boolean) {
         this.active = active
         if (active && view != null) render(model.state.value)
-        else if (!active) { pagination.cancel(); savePosition(); mediaLoader?.cancel(); navigation.clear(); intended = null; focusVersion++; grid?.removeCallbacks(covers); grid?.stopScroll() }
+        else if (!active) { pendingResultsKey = null; pagination.cancel(); savePosition(); mediaLoader?.cancel(); navigation.clear(); intended = null; focusVersion++; grid?.removeCallbacks(covers); grid?.stopScroll() }
     }
     override fun onResume() { super.onResume(); if (active) { render(model.state.value); scheduleCovers() } }
-    override fun onPause() { pagination.cancel(); savePosition(); mediaLoader?.cancel(); focusVersion++; navigation.clear(); super.onPause() }
+    override fun onPause() { pendingResultsKey = null; pagination.cancel(); savePosition(); mediaLoader?.cancel(); focusVersion++; navigation.clear(); super.onPause() }
     override fun handleBack() = false
     override fun onDestroyView() {
         draft = input?.text?.toString() ?: draft; savePosition(); mediaLoader?.cancel(); mediaLoader = null; grid?.removeCallbacks(covers)
         grid?.let { posters?.releaseCovers(it); it.adapter = null }
         grid = null; posters = null; input = null; mediaList = null; sourceList = null; mediaAdapter = null; sourceAdapter = null
-        empty = null; message = null; hint = null; retry = null; spinner = null; footer = null; heading = null; shownMedia = null; shownKey = ""; entries = emptyList()
+        empty = null; message = null; hint = null; retry = null; spinner = null; footer = null; sourceFilters = null; shownMedia = null; shownKey = ""; entries = emptyList()
         super.onDestroyView()
     }
 }
