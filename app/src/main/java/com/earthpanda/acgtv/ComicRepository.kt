@@ -151,7 +151,7 @@ internal fun parseComicDetail(body: String, url: String): ParsedComicDetail {
     return ParsedComicDetail(authors.joinToString(" / "), chapters)
 }
 
-class ComicRepository {
+class ComicRepository(private val requestClient: OkHttpClient? = null) {
     companion object {
         private val client by lazy {
             OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS)
@@ -296,7 +296,7 @@ class ComicRepository {
     private suspend fun get(url: String, ajax: Boolean = false): String = withContext(Dispatchers.IO) {
         val builder = Request.Builder().url(url).header("User-Agent", "ACGTV/0.1 (https://github.com/earthpanda/ACGTV)")
         if (ajax) builder.header("X-Requested-With", "XMLHttpRequest")
-        client.newCall(builder.build()).execute().use { response ->
+        (requestClient ?: client).newCall(builder.build()).execute().use { response ->
             if (!response.isSuccessful) throw IOException("服务返回 HTTP ${response.code}")
             response.body?.string() ?: throw IOException("服务返回空内容")
         }
@@ -307,7 +307,7 @@ class ComicRepository {
         val request = Request.Builder().url("https://komiic.com/api/query")
             .header("User-Agent", "ACGTV/0.1 (https://github.com/earthpanda/ACGTV)")
             .post(body.toRequestBody("application/json; charset=utf-8".toMediaType())).build()
-        client.newCall(request).execute().use { response ->
+        (requestClient ?: client).newCall(request).execute().use { response ->
             if (!response.isSuccessful) throw IOException("服务返回 HTTP ${response.code}")
             val result = JSONObject(response.body?.string() ?: throw IOException("服务返回空内容"))
             if (result.optJSONArray("errors")?.length()?.let { it > 0 } == true) throw IOException("服务暂时不可用")

@@ -107,6 +107,14 @@ internal class ReadingDatabase private constructor(private val app: Context) : S
     suspend fun isFavorite(book: ReadingBook): Boolean = withContext(dispatcher) {
         readableDatabase.query("books", arrayOf("favorite_at"), MATCH, book.args, null, null, null).use { it.moveToFirst() && !it.isNull(0) }
     }
+    suspend fun latest(media: String): ReadingBook? = withContext(dispatcher) {
+        readableDatabase.query("books", arrayOf("media", "source", "book_id", "title", "author", "cover", "tags", "intro"),
+            "media=? AND read_at IS NOT NULL AND ((media='novel' AND source='LINOVEL') OR (media='comic' AND source IN ('DOGE','KUAIKAN')))",
+            arrayOf(media), null, null, "read_at DESC", "1").use { c ->
+            if (!c.moveToFirst()) null else ReadingBook(c.getString(0), c.getString(1), c.getString(2), c.getString(3),
+                c.getString(4), c.getString(5), c.getString(6), c.getString(7))
+        }
+    }
     suspend fun toggle(book: ReadingBook): Boolean = withContext(dispatcher) {
         val db = writableDatabase
         transaction(db) {

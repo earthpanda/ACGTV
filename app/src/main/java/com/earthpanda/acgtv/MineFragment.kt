@@ -8,6 +8,7 @@ import android.view.KeyEvent
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -25,6 +26,7 @@ import kotlinx.coroutines.withContext
 
 class MineFragment : Fragment(), TvPage {
     private data class Entry(val comic: Comic? = null, val novel: NovelBook? = null)
+    private enum class FocusArea { MEDIA, FILTER, CONTENT }
     private lateinit var ui: NovelUi
     private lateinit var navigation: GridNavigation
     private var novels = false
@@ -63,16 +65,36 @@ class MineFragment : Fragment(), TvPage {
     private var focusVersion = 0
     private var pendingFocus = false
     private var imagesPaused = false
+    private var lastFocusArea = FocusArea.MEDIA
     private val key get() = "$novels:$favorites"
     private val covers = Runnable { loadCovers() }
+    private val focusObserver = ViewTreeObserver.OnGlobalFocusChangeListener { _, focused ->
+        if (active && focused != null) {
+            fun belongsTo(root: View?): Boolean {
+                var child: View? = focused
+                while (child != null) {
+                    if (child === root) return true
+                    child = child.parent as? View
+                }
+                return false
+            }
+            when {
+                belongsTo(tabs.firstOrNull()?.first) -> lastFocusArea = FocusArea.MEDIA
+                belongsTo(tabs.lastOrNull()?.first) -> lastFocusArea = FocusArea.FILTER
+                belongsTo(page?.root) -> lastFocusArea = FocusArea.CONTENT
+            }
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         novels = savedInstanceState?.getBoolean("novels") ?: false
         favorites = savedInstanceState?.getBoolean("favorites") ?: false
+        lastFocusArea = FocusArea.entries.firstOrNull { it.name == savedInstanceState?.getString("shelfFocus") } ?: FocusArea.MEDIA
     }
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putBoolean("novels", novels); outState.putBoolean("favorites", favorites)
+        outState.putString("shelfFocus", lastFocusArea.name)
         super.onSaveInstanceState(outState)
     }
     override fun onCreateView(inflater: LayoutInflater, container: ViewGroup?, savedInstanceState: Bundle?): View {
@@ -91,7 +113,7 @@ class MineFragment : Fragment(), TvPage {
             }
             val adapter = NovelTypeAdapter(ui, items, { item, _ ->
                 if (item.id != (list.adapter as NovelTypeAdapter).selected) choose(item.id)
-            }, { if (mediaRow) focusTab() else focusContent() }, ::sidebar,
+            }, { if (mediaRow) focusTab() else focusItems() }, ::sidebar,
                 underlined = mediaRow, up = if (mediaRow) null else ({ focusMediaTab() }), allowLeftExit = mediaRow).apply { selected = initial }
             list.adapter = adapter; tabs.add(list to adapter)
             return list
@@ -108,6 +130,10 @@ class MineFragment : Fragment(), TvPage {
         area = FrameLayout(requireContext()).also { root.addView(it, LinearLayout.LayoutParams(-1, 0, 1f)) }
         showPage()
         return root
+    }
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        super.onViewCreated(view, savedInstanceState)
+        view.viewTreeObserver.addOnGlobalFocusChangeListener(focusObserver)
     }
     private fun createPage(): ShelfPage {
         val media = mediaViews.getOrPut(novels) {
@@ -210,7 +236,7 @@ class MineFragment : Fragment(), TvPage {
                 shelf.grid.visibility = if (result.isEmpty()) View.GONE else View.VISIBLE
                 shelf.spinner.visibility = View.GONE
                 if (page === shelf && active) {
-                    if (pendingFocus || (focused && focusRequest == focusVersion)) { pendingFocus = false; focusContent() }
+                    if (pendingFocus || (focused && focusRequest == focusVersion)) { pendingFocus = false; focusItems() }
                     scheduleCovers()
                 }
             }
@@ -270,6 +296,14 @@ class MineFragment : Fragment(), TvPage {
         }
     }
     override fun focusContent() {
+        when (lastFocusArea) {
+            FocusArea.MEDIA -> focusMediaTab()
+            FocusArea.FILTER -> focusTab()
+            FocusArea.CONTENT -> focusItems()
+        }
+    }
+    private fun focusItems() {
+        lastFocusArea = FocusArea.CONTENT
         if (page?.ready != true) { pendingFocus = true; refresh(); return }
         if (entries.isEmpty()) page?.discover?.requestFocus() else moveTo(selectedIndex.coerceIn(entries.indices), false)
     }
@@ -293,6 +327,7 @@ class MineFragment : Fragment(), TvPage {
     override fun onPause() { savePosition(); leaveResults(); grid?.removeCallbacks(covers); super.onPause() }
     override fun handleBack() = false
     override fun onDestroyView() {
+        view?.viewTreeObserver?.removeOnGlobalFocusChangeListener(focusObserver)
         savePosition()
         pages.values.forEach { it.load?.cancel(); it.grid.removeCallbacks(covers); it.grid.adapter = null }
         if (imagesPaused) { Glide.with(this).resumeRequests(); imagesPaused = false }

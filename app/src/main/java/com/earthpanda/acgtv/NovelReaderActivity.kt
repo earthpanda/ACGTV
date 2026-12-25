@@ -61,6 +61,7 @@ class NovelReaderActivity : TvActivity() {
     private var detail: NovelDetail? = null
     private var chapter: NovelChapter? = null
     private var requested: NovelChapter? = null
+    private var failedChapter: NovelChapter? = null
     private var body: NovelContent? = null
     private var pages: List<NovelLeaf> = emptyList()
     private var pageIndex = 0
@@ -85,9 +86,11 @@ class NovelReaderActivity : TvActivity() {
         status.visibility = View.GONE; spinner.visibility = View.VISIBLE
         job = lifecycleScope.launch {
             try {
-                if (savedInstanceState == null) pendingOffset = store.progress(book)?.takeIf { it.first == intent.getStringExtra("chapter") }?.second ?: 0
+                val saved = if (savedInstanceState == null) store.progress(book) else null
+                val requestedUrl = if (savedInstanceState == null && intent.getBooleanExtra("resume-home", false)) saved?.first ?: url else url
+                if (savedInstanceState == null) pendingOffset = saved?.takeIf { it.first == requestedUrl }?.second ?: 0
                 detail = repository.detail(book)
-                val initial = detail!!.chapters.firstOrNull { it.url == url } ?: detail!!.chapters.first()
+                val initial = detail!!.chapters.firstOrNull { it.url == requestedUrl } ?: detail!!.chapters.first()
                 job = null; load(initial, pendingOffset)
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { spinner.visibility = View.GONE; status.visibility = View.VISIBLE; status.text = "${e.message ?: "加载失败"} · 按确定返回目录"; status.setOnClickListener { finish() } }
@@ -146,6 +149,7 @@ class NovelReaderActivity : TvActivity() {
         prefetchFor = null
         discardWarmExcept(setOf(value.url))
         requested = value; pendingOffset = offset
+        failedChapter = null
         spinner.visibility = View.VISIBLE; status.visibility = View.GONE; status.isFocusable = false
         if (body == null) { columns.visibility = View.INVISIBLE; image.visibility = View.GONE }
         job = lifecycleScope.launch {
@@ -154,9 +158,13 @@ class NovelReaderActivity : TvActivity() {
                 if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_content chapter_index=${detail?.chapters?.indexOf(value)} shared_prefetch=${pending != null} in_flight=${pending != null && !pending.isCompleted}")
                 val result = if (pending == null) repository.content(book, value) else try {
                     pending.await()
-                } catch (e: Exception) {
+                } catch (e: CancellationException) {
                     currentCoroutineContext().ensureActive()
+                    if (warming[value.url] === pending) warming.remove(value.url)
                     repository.content(book, value)
+                } catch (e: Exception) {
+                    if (warming[value.url] === pending) warming.remove(value.url)
+                    throw e
                 }
                 warming.remove(value.url)
                 if (version != generation) return@launch
@@ -171,7 +179,10 @@ class NovelReaderActivity : TvActivity() {
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) {
                 if (version != generation) return@launch
-                spinner.visibility = View.GONE; status.visibility = View.VISIBLE; status.text = "${e.message ?: "加载失败"} · 按确定重试"; status.isFocusable = true; status.setOnClickListener { load(value, offset) }
+                failedChapter = value
+                if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_content_failed chapter_index=${detail?.chapters?.indexOf(value)} type=${e.javaClass.simpleName}")
+                val message = if (e is java.io.InterruptedIOException) "章节请求超时" else e.message ?: "加载失败"
+                spinner.visibility = View.GONE; status.visibility = View.VISIBLE; status.text = "$message · 按确定重试"; status.isFocusable = true; status.setOnClickListener { load(value, offset) }
             }
         }
     }
@@ -234,7 +245,10 @@ class NovelReaderActivity : TvActivity() {
                 }
                 try { pending.await(); if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_prefetch_ready chapter_index=${detail?.chapters?.indexOf(neighbor)}") }
                 catch (e: CancellationException) { throw e }
-                catch (_: Exception) { if (warming[neighbor.url] === pending) warming.remove(neighbor.url) }
+                catch (e: Exception) {
+                    if (BuildConfig.DEBUG) android.util.Log.w("ACGTVNovel", "reader_prefetch_failed chapter_index=${detail?.chapters?.indexOf(neighbor)} type=${e.javaClass.simpleName}")
+                    if (warming[neighbor.url] === pending) warming.remove(neighbor.url)
+                }
             }
         }
     }
@@ -243,6 +257,7 @@ class NovelReaderActivity : TvActivity() {
         if (pageIndex + delta in pages.indices) { pageIndex += delta; showPage(); return }
         val chapters = detail?.chapters.orEmpty(); val index = chapters.indexOfFirst { it.url == chapter?.url }
         val next = chapters.getOrNull(index + delta)
+        if (next != null && next == failedChapter) return
         if (next != null) load(next) else android.widget.Toast.makeText(this, if (delta < 0) "已经是第一章" else "已经是最后一章", android.widget.Toast.LENGTH_SHORT).show()
     }
     private fun anchor() = pages.getOrNull(pageIndex)?.offset ?: pendingOffset
@@ -330,6 +345,7 @@ class NovelReaderActivity : TvActivity() {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP,
                 KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_PAGE_DOWN -> {
+                    if (event.repeatCount == 0) failedChapter = null
                     if (event.repeatCount == 0 || SystemClock.uptimeMillis() - lastTurn > 180) { lastTurn = SystemClock.uptimeMillis(); turn(if (event.keyCode in listOf(KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_PAGE_UP)) -1 else 1) }; return true
                 }
                 KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> { if (status.visibility == View.VISIBLE && status.isFocusable) status.performClick(); return true }
@@ -341,6 +357,7 @@ class NovelReaderActivity : TvActivity() {
     override fun onResume() { super.onResume(); if (body != null) chapter?.let(::prefetchNeighbors) }
     override fun onPause() {
         if (!suppressInitialSave) chapter?.let { store.saveProgress(book, it, anchor()) }
+        lifecycleScope.launch(Dispatchers.IO) { HomeFeedStore.get(applicationContext).warm(historyChanged = true) }
         prefetch?.cancel(); prefetchFor = null
         discardWarmExcept(if (job?.isActive == true) setOfNotNull(requested?.url) else emptySet())
         super.onPause()

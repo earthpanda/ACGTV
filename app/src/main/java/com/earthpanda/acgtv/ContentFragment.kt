@@ -419,6 +419,15 @@ open class ContentFragment : Fragment(), TvPage {
     private fun render(state: UiState) {
         if (!tabActive) return
         val screen = state.screen
+        if (screen is Screen.Detail && screen.ready && screen.detail.chapters.isNotEmpty() && arguments?.getBoolean("resume-home") == true) {
+            arguments?.putBoolean("resume-home", false)
+            viewLifecycleOwner.lifecycleScope.launch {
+                val chapter = ComicStore(requireContext()).chapter(screen.detail.comic)
+                if ((model.state.value.screen as? Screen.Detail)?.detail?.comic == screen.detail.comic) {
+                    model.read(screen.detail.chapters.firstOrNull { it.id == chapter } ?: screen.detail.chapters.first())
+                }
+            }
+        }
         val key = when (screen) {
             is Screen.Catalog -> if (screen.keyword == null) "catalog" else "search"
             Screen.SearchStart -> "search"

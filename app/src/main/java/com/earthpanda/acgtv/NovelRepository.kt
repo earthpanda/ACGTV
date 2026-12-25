@@ -196,11 +196,12 @@ internal object NovelParser {
     }
 }
 
-class NovelRepository(context: android.content.Context? = null) {
+class NovelRepository(context: android.content.Context? = null, private val requestClient: OkHttpClient? = null) {
     private val disk = context?.let(::NovelDetailCache)
     companion object {
         private val client = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(20, TimeUnit.SECONDS)
             .eventListenerFactory { call -> call.request().tag(NovelNetworkTiming::class.java) ?: EventListener.NONE }.build()
+        private val chapterClient by lazy { client.newBuilder().readTimeout(10, TimeUnit.SECONDS).callTimeout(12, TimeUnit.SECONDS).build() }
         private val details = android.util.LruCache<String, CachedNovelDetail>(8)
         private val detailLocks = Array(16) { Mutex() }
         private val chapters = android.util.LruCache<String, NovelContent>(4)
@@ -278,17 +279,21 @@ class NovelRepository(context: android.content.Context? = null) {
         if (chapter.restricted) return@withContext NovelContent(emptyList(), "本章节需要登录或付费，请前往原站查看权限")
         if (!chapter.url.startsWith(book.source.base + "/")) throw IOException("无效的章节地址")
         if (BuildConfig.DEBUG) Log.w("ACGTVNovel", "chapter_request source=${book.source} token=${chapter.url.hashCode()}")
-        NovelParser.content(book.source, fetch(Request.Builder().url(chapter.url).header("Referer", book.source.bookUrl(book.id)).build()), chapter.url)
+        NovelParser.content(book.source, fetch(Request.Builder().url(chapter.url).header("Referer", book.source.bookUrl(book.id))
+            .tag(ChapterRequest::class.java, ChapterRequest(chapter.url.hashCode(), SystemClock.elapsedRealtime())).build()), chapter.url)
             .also { if (it.restriction == null) chapters.put(chapter.url, it) }
     }
     private suspend fun fetch(request: Request): String = suspendCancellableCoroutine { continuation ->
-        val call = client.newCall(request.newBuilder().header("User-Agent", "ACGTV/0.1").build()); continuation.invokeOnCancellation { call.cancel() }
+        val trace = request.tag(ChapterRequest::class.java)
+        val call = (requestClient ?: if (trace != null) chapterClient else client).newCall(request.newBuilder().header("User-Agent", "ACGTV/0.1").build()); continuation.invokeOnCancellation { call.cancel() }
         call.enqueue(object : Callback {
             override fun onFailure(call: Call, e: IOException) {
+                if (BuildConfig.DEBUG && trace != null) Log.w("ACGTVNovel", "chapter_network_failed token=${trace.token} elapsed_ms=${SystemClock.elapsedRealtime()-trace.started} cancelled=${call.isCanceled()} type=${e.javaClass.simpleName}")
                 if (BuildConfig.DEBUG && request.tag(NovelNetworkTiming::class.java) != null) Log.w("ACGTVNovel", "catalog_network_failed error=${e.javaClass.simpleName} ${request.tag(NovelNetworkTiming::class.java)?.summary()}")
                 if (continuation.isActive) continuation.resumeWithException(e)
             }
             override fun onResponse(call: Call, response: Response) {
+                if (BuildConfig.DEBUG && trace != null) Log.w("ACGTVNovel", "chapter_response token=${trace.token} http=${response.code} headers_ms=${SystemClock.elapsedRealtime()-trace.started}")
                 try {
                     val text = response.use {
                         if (it.code == 429) throw SearchRateLimitException(SearchRetryPolicy.delayMillis(it.header("Retry-After"), System.currentTimeMillis()))
@@ -300,12 +305,18 @@ class NovelRepository(context: android.content.Context? = null) {
                             result.toString()
                         }
                     }
+                    if (BuildConfig.DEBUG && trace != null) Log.w("ACGTVNovel", "chapter_body token=${trace.token} elapsed_ms=${SystemClock.elapsedRealtime()-trace.started} chars=${text.length}")
                     if (continuation.isActive) continuation.resume(text)
-                } catch (e: Exception) { if (continuation.isActive) continuation.resumeWithException(e) }
+                } catch (e: Exception) {
+                    if (BuildConfig.DEBUG && trace != null) Log.w("ACGTVNovel", "chapter_body_failed token=${trace.token} http=${response.code} elapsed_ms=${SystemClock.elapsedRealtime()-trace.started} type=${e.javaClass.simpleName}")
+                    if (continuation.isActive) continuation.resumeWithException(e)
+                }
             }
         })
     }
 }
+
+private data class ChapterRequest(val token: Int, val started: Long)
 
 private class NovelNetworkTiming : EventListener() {
     private val start = SystemClock.elapsedRealtime()

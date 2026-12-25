@@ -1,6 +1,7 @@
 ﻿package com.earthpanda.acgtv
 
 import android.graphics.Color
+import android.content.Intent
 import android.graphics.Typeface
 import android.os.Bundle
 import android.view.Gravity
@@ -16,6 +17,9 @@ import androidx.constraintlayout.widget.ConstraintLayout
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentContainerView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : TvActivity() {
     private enum class Page(val label: String, val icon: Int) {
@@ -43,20 +47,26 @@ class MainActivity : TvActivity() {
     private var searchSource = Source.DOGE
     private var shellReady = false
     private var pageSwitching = false
+    private var homeEntry = false
     private lateinit var contentHost: FragmentContainerView
     private val currentPage get() = displayedPage?.let { supportFragmentManager.findFragmentByTag(it.name) as? TvPage }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        selectedPage = savedInstanceState?.getString("page")?.let { runCatching { Page.valueOf(it) }.getOrNull() } ?: Page.DOGE
+        val entry = homePage(intent)
+        homeEntry = entry != null || savedInstanceState?.getBoolean("homeEntry") == true
+        selectedPage = entry ?: savedInstanceState?.getString("page")?.let { runCatching { Page.valueOf(it) }.getOrNull() } ?: Page.DOGE
         searchSource = savedInstanceState?.getString("searchSource")?.let { runCatching { Source.valueOf(it) }.getOrNull() } ?: Source.DOGE
         buildShell()
         showPage(selectedPage)
         shellReady = true
         menu[selectedPage]?.requestFocus()
+        if (entry != null) { intent.removeExtra("homePage"); contentHost.post { currentPage?.focusContent() } }
+        lifecycleScope.launch(Dispatchers.IO) { HomeFeedStore.get(applicationContext).warm() }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (currentPage?.handleBack() == true) return
+                if (homeEntry) { finish(); return }
                 if (selectedPage !in listOf(Page.DOGE, Page.KUAIKAN, Page.LINOVEL)) {
                     val target = if (searchSource == Source.KUAIKAN) Page.KUAIKAN else Page.DOGE
                     showPage(target)
@@ -69,7 +79,20 @@ class MainActivity : TvActivity() {
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putString("page", selectedPage.name)
         outState.putString("searchSource", searchSource.name)
+        outState.putBoolean("homeEntry", homeEntry)
         super.onSaveInstanceState(outState)
+    }
+    private fun homePage(request: Intent?): Page? = request?.getStringExtra("homePage")
+        ?.takeIf { it in setOf("SEARCH", "MINE", "DOGE", "KUAIKAN", "LINOVEL") }
+        ?.let(Page::valueOf)
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent); setIntent(intent)
+        if (intent.action == Intent.ACTION_MAIN) homeEntry = false
+        homePage(intent)?.let { page ->
+            homeEntry = true
+            intent.removeExtra("homePage"); selectPage(page)
+            contentHost.post { currentPage?.focusContent() }
+        }
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
